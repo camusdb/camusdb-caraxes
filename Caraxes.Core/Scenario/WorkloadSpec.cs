@@ -251,6 +251,19 @@ public sealed class WorkloadSpec
     /// existed still runs.</summary>
     public bool Pipeline { get; set; }
 
+    /// <summary>Collect the driver's round-trip profile (<c>--client-round-trip-profile</c>) into
+    /// <c>client-round-trip.csv</c>: per operation kind, the time in the driver's queue, in the exchange
+    /// with the server and before the caller resumes. Measured run only. It needs a driver that publishes
+    /// the profile; run the scenario with <c>CamusClientVersion</c> set in the environment to publish the
+    /// workload against one. Off (the default) passes nothing, so an older workload still runs.</summary>
+    public bool ClientRoundTripProfile { get; set; }
+
+    /// <summary>Environment variables for the measured run's workload container (<c>env:</c>), for a
+    /// runtime setting of the generator's own process that has no command-line flag, such as a
+    /// <c>DOTNET_*</c> switch. The seeding container does not get them. An arm that sets one runs a
+    /// different client, and the harness says so in its notes.</summary>
+    public Dictionary<string, string> Env { get; set; } = [];
+
     /// <summary>Per-request timeout in seconds; 0 leaves the client default.</summary>
     public int RequestTimeout { get; set; }
 
