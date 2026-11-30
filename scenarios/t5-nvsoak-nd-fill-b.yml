@@ -1,0 +1,54 @@
+# GC and write-hold defaults (2026-11-21): the soak body without faults, three 4,096 MiB nodes on the host NVMe, 128 workers, image t5, GC adaptation off with the runtime's own gen0 budget, the 1 ms hold with precise wake and the fill-target trigger, run b.
+name: t5-nvsoak-nd-fill-b
+cluster:
+  name: t5nvsfb
+  nodes: 3
+  partitions: 1
+  replication_factor: 3
+  placement_rebalancer: true
+  leader_balancer: true
+  locking: optimistic
+  isolation: serializable
+  diagnostics: true
+  memory_limit_mb: 4096
+  kahuna:
+    storage: solarium
+    wal_storage: solarium
+    one_phase_apply_time_validation: true
+    staged_base_fence_retention_ms: 600000
+    durable_materialize_on_resolve: true
+    rocksdb_shared_memory_budget_mb: 768
+    rocksdb_shared_memtable_budget_mb: 256
+    key_value_write_precise_wake: true
+    key_value_write_fill_target_trigger: true
+  env:
+    MALLOC_ARENA_MAX: "2"
+    DOTNET_GCDynamicAdaptationMode: "0"
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:t5"
+  camusdb:
+    point_read_row_id_cache_enabled: true
+    optimistic_intent_wait_ms: 100
+    serializable_optimistic_point_locks: false
+workload:
+  kind: bank
+  database: caraxes
+  rows: 2000
+  mode: closed
+  workers: 128
+  connections: 64
+  duration: 10m
+  warmup: 4m
+  drain: 60s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  node_metrics: true
+  metrics_interval: 5s
+  cluster_facts: true
+  routing_mode: learned
+checks:
+  require_client_headroom: true
+  require_cluster_facts: true
+  require_quiet_host: true
+teardown: true
