@@ -30,7 +30,7 @@ for (int i = 1; i < args.Length; i++)
 string etlx = Path.ChangeExtension(path, ".etlx");
 if (!File.Exists(etlx)) TraceLog.CreateFromEventPipeDataFile(path, etlx);
 using TraceLog log = new(etlx);
-if (alloc) { Attribution.Alloc(log, path, kbPerOp, topFrames > 0 ? Math.Min(topFrames, 25) : 10); return; }
+if (alloc) { Attribution.Alloc(log, path, kbPerOp, topFrames > 0 ? Math.Min(topFrames, 200) : 10); return; }
 if (gcReport) { GcReport.Run(log); return; }
 TraceLogEventSource source = log.Events.GetSource();
 

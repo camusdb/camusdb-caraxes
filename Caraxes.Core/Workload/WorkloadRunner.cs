@@ -196,7 +196,10 @@ public sealed class WorkloadRunner
         foreach (string note in runPlan.Notes)
             Console.WriteLine($"    {note}");
 
-        return await RunContainerAsync(runPlan.Args, hostArtifactsDir, cancellationToken, containerOutputSubdir)
+        foreach ((string key, string value) in scenario.Workload.Env)
+            Console.WriteLine($"    workload container environment: {key}={value}");
+
+        return await RunContainerAsync(runPlan.Args, hostArtifactsDir, cancellationToken, containerOutputSubdir, scenario.Workload.Env)
             .ConfigureAwait(false);
     }
 
@@ -392,6 +395,15 @@ public sealed class WorkloadRunner
             notes.Add("write transactions sent as pipelined frames (two exchanges per bank transfer); not comparable to sequential runs");
         }
 
+        // The driver's round-trip profile, measured run only and passed only when set: an older
+        // workload rejects an unknown flag. It adds a few measurements to every operation on the
+        // generator, so the arm says so.
+        if (scenario.Workload.ClientRoundTripProfile)
+        {
+            workloadArgs.Add("--client-round-trip-profile");
+            notes.Add("driver round-trip profile collected (client-round-trip.csv); the generator records extra measurements per operation");
+        }
+
         AppendCommonFlags(workloadArgs, scenario.Workload);
         return new WorkloadRunPlan(workloadArgs, notes);
     }
@@ -475,7 +487,8 @@ public sealed class WorkloadRunner
         IReadOnlyList<string> workloadArgs,
         string hostArtifactsDir,
         CancellationToken cancellationToken,
-        string? copyOutSubdir = null)
+        string? copyOutSubdir = null,
+        IReadOnlyDictionary<string, string>? env = null)
     {
         Directory.CreateDirectory(hostArtifactsDir);
 
@@ -496,6 +509,15 @@ public sealed class WorkloadRunner
             "--network", plan.NetworkName,
         ]);
         dockerArgs.AddRange(BuildUserArgs());
+        if (env is not null)
+        {
+            foreach ((string key, string value) in env)
+            {
+                dockerArgs.Add("-e");
+                dockerArgs.Add($"{key}={value}");
+            }
+        }
+
         dockerArgs.AddRange(
         [
             "-v", $"{Path.GetFullPath(publishDir)}:{ContainerWorkloadDir}:ro",

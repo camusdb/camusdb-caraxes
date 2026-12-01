@@ -1,0 +1,12 @@
+syntax = "proto3";
+option csharp_namespace = "RtFloor";
+package rtfloor;
+
+service Echo {
+  rpc Stream (stream Msg) returns (stream Msg);
+}
+
+message Msg {
+  int32 id = 1;
+  bytes payload = 2;
+}

@@ -103,6 +103,46 @@ public sealed class WorkloadEvidenceTests
     }
 
     [Test]
+    public void ReadsTheWorkloadContainerEnvironment()
+    {
+        Assert.That(ScenarioSpecReader.Read(Minimal).Workload.Env, Is.Empty);
+
+        ScenarioSpec spec = ScenarioSpecReader.Read("""
+            name: s
+            cluster:
+              name: c
+            workload:
+              rows: 5000
+              env:
+                DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS: "1"
+            """);
+
+        Assert.That(spec.Workload.Env, Is.EqualTo(new Dictionary<string, string>
+        {
+            ["DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS"] = "1",
+        }));
+    }
+
+    [Test]
+    public void PassesTheRoundTripProfileFlagOnlyWhenTheScenarioSetsIt()
+    {
+        // An older workload rejects the flag, so it is never implied.
+        Assert.That(Plan(Minimal).Args, Does.Not.Contain("--client-round-trip-profile"));
+
+        WorkloadRunPlan plan = Plan("""
+            name: s
+            cluster:
+              name: c
+            workload:
+              rows: 5000
+              client_round_trip_profile: true
+            """);
+
+        Assert.That(plan.Args, Does.Contain("--client-round-trip-profile"));
+        Assert.That(plan.Notes.Any(n => n.Contains("round-trip profile")), Is.True, "the arm announces the extra measurements");
+    }
+
+    [Test]
     public void PassesTheScanProbeOnlyWhenTheScenarioAsksForIt()
     {
         // The probe is part of the run's verdict (a short COUNT fails validity), so an arm that runs it
