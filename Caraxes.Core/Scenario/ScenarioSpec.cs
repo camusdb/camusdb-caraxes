@@ -44,6 +44,9 @@ public sealed class ScenarioSpec
     /// other workload shapes, which write no history.</summary>
     public ElleSpec Elle { get; set; } = new();
 
+    /// <summary>The transactional DDL workload that runs beside the workload, and its checker. Absent = none.</summary>
+    public Caraxes.Core.Ddl.DdlSpec? Ddl { get; set; }
+
     /// <summary>Tear the cluster down after the run. Default true; set false to leave it up for
     /// inspection (the run still completes and artifacts are collected either way).</summary>
     public bool Teardown { get; set; } = true;
@@ -176,6 +179,7 @@ public sealed class ScenarioSpec
 
         BackupVerify?.Validate(this);
         SchemaVerify?.Validate();
+        ValidateDdl();
 
         // Cross-block, so it lives here rather than in WorkloadSpec: the workload names a node and
         // only the cluster block knows how many there are. Caught at read time because the
@@ -186,6 +190,43 @@ public sealed class ScenarioSpec
                 $"'workload.gateway' must name a node of this cluster ({string.Join(", ", Cluster.NodeNames)}) " +
                 $"or be empty to use the whole endpoint pool, got '{Workload.Gateway}'");
     }
+
+    /// <summary>The <c>ddl:</c> block and what it needs of the other blocks: transactional DDL not turned off, the
+    /// inline-code settings for functions and triggers, and a workload that creates the table the shared-table index builds
+    /// run on.</summary>
+    private void ValidateDdl()
+    {
+        if (Ddl is null)
+            return;
+
+        try
+        {
+            Ddl.Validate();
+            Caraxes.Core.Nemesis.DurationParser.Parse(Workload.Warmup);
+            Caraxes.Core.Nemesis.DurationParser.Parse(Workload.Duration);
+        }
+        catch (Exception e) when (e is Caraxes.Core.Ddl.DdlSpecException or FormatException)
+        {
+            throw new ScenarioException(e.Message);
+        }
+
+        if (CamusdbSetting("transactional_ddl_enabled") == "false")
+            throw new ScenarioException(
+                "the scenario runs a 'ddl:' block but sets 'cluster.camusdb.transactional_ddl_enabled: false'; the block tests transactional DDL");
+
+        if (Ddl.Uses("objects") && Ddl.ObjectKinds.Contains("fn") && CamusdbSetting("inline_functions_enabled") != "true")
+            throw new ScenarioException("'ddl.object_kinds' has 'fn', which needs 'cluster.camusdb.inline_functions_enabled: true'");
+
+        if (Ddl.Uses("objects") && Ddl.ObjectKinds.Contains("trg") && CamusdbSetting("inline_triggers_enabled") != "true")
+            throw new ScenarioException("'ddl.object_kinds' has 'trg', which needs 'cluster.camusdb.inline_triggers_enabled: true'");
+
+        if (Ddl.Uses("shared_index") && Ddl.SharedTable == "workload_accounts" && Workload.Kind is not ("bank" or "accounts"))
+            throw new ScenarioException(
+                $"'ddl.templates.shared_index' builds on workload_accounts, which the '{Workload.Kind}' workload does not create; set 'ddl.shared_table' and 'ddl.shared_column'");
+    }
+
+    private string? CamusdbSetting(string key) =>
+        Cluster.Camusdb.FirstOrDefault(kv => string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)).Value?.ToString()?.Trim().ToLowerInvariant();
 
     /// <summary>The workload locking, inheriting the cluster default when the workload left it blank.</summary>
     public string EffectiveLocking => string.IsNullOrEmpty(Workload.Locking) ? Cluster.Locking : Workload.Locking;

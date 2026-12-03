@@ -32,3 +32,14 @@ public interface IFault
 
     Task HealAsync(NodePlan target, ClusterPlan plan, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// A fault that picks its node when it fires (<c>pause-ddl-stager</c>), so the event's target is not the node it hits.
+/// The runner writes <see cref="Chosen"/> to the timeline, where the node-health and fault-window checks read which node
+/// was faulted.
+/// </summary>
+public interface ITargetChoosingFault
+{
+    /// <summary>The node the last injection hit; null before one did.</summary>
+    NodePlan? Chosen { get; }
+}

@@ -217,7 +217,8 @@ public sealed class NemesisRunner
         try
         {
             await fault.InjectAsync(target, plan, stopToken).ConfigureAwait(false);
-            timeline.Write("inject", fault.Kind, target.Name, fault.Describe(target), DateTime.UtcNow, issued);
+            NodePlan hit = (fault as ITargetChoosingFault)?.Chosen ?? target;
+            timeline.Write("inject", fault.Kind, hit.Name, fault.Describe(hit), DateTime.UtcNow, issued);
             return true;
         }
         catch (OperationCanceledException)
@@ -271,14 +272,15 @@ public sealed class NemesisRunner
     {
         // Heal must complete even though the run's token is cancelled — leaving a node partitioned or
         // throttled after the run would poison the next scenario and the operator's machine.
+        string name = ((fault as ITargetChoosingFault)?.Chosen ?? target).Name;
         try
         {
             await fault.HealAsync(target, plan, CancellationToken.None).ConfigureAwait(false);
-            timeline.Write("heal", fault.Kind, target.Name, $"healed {fault.Kind} on {target.Name}", DateTime.UtcNow);
+            timeline.Write("heal", fault.Kind, name, $"healed {fault.Kind} on {name}", DateTime.UtcNow);
         }
         catch (Exception ex)
         {
-            timeline.Write("error", fault.Kind, target.Name, $"heal failed: {ex.Message}", DateTime.UtcNow);
+            timeline.Write("error", fault.Kind, name, $"heal failed: {ex.Message}", DateTime.UtcNow);
         }
     }
 

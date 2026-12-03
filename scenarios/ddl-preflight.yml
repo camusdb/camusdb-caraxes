@@ -1,0 +1,102 @@
+# TRANSACTIONAL DDL UNDER CONCURRENCY, NO FAULTS. The ddl block (README: "Transactional DDL workload") runs beside bank
+# transfers on 10,000 rows: six migrators run schema changes in explicit transactions, two observers per node read what
+# every node shows while they commit, two writers write rows that staged constraints must refuse, and an autocommit
+# client takes the shared DDL lock path. The templates:
+#   chain_view    a list held in a view's body; the DDL lock and the base-version check alone keep it serial
+#   chain_cols    a list held in a table's columns, read before the first schema statement (the schema-pin check)
+#   swap          blue/green: fill a new table, drop the live one, rename the new one into its name
+#   rename        a table moves a -> mid -> b with its column and a pointer row; the middle name must never show
+#   create_fill   a table, its rows, an index, a filled column and a CHECK in one transaction; later dropped
+#   drop_rollback drop a table, an index or a column and roll back (every row stays), or drop and recreate and commit
+#   shared_index  CREATE INDEX on workload_accounts inside a transaction, readable only from the COMMIT on
+#   shared_constraint  CHECK / NOT NULL / FOREIGN KEY staged on a shared table, in force from the statement on
+#   objects       sequences and views created, replaced and dropped in transactions
+# Verdict: no dirty, early, stale, fractured or impossible read; no read that goes back behind an earlier one through a
+# fenced table; every chain one serial history; no two committed DDL transactions holding the DDL lock at once; every
+# staged constraint refusing exactly the rows it must; every node showing the last committed version of every slot at
+# the end, with the DDL lock free and schema changes accepted. A fault-free failure is the most useful outcome.
+#
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e. Run with --skip-build, since the scenario
+# names its image (a build retags it from the current ~/camusdb tree).
+#
+# RUN p1 (2026-12-01, FAIL, image ddl1, no faults). 1,213 migrations (931 committed), 118,251 observations (1,629 inside
+# a COMMIT window), 12,566 constraint writes; bank reconciled, scan probe exact, end state converged on all three nodes.
+# Three CamusDB findings:
+#   1. A reader sees the schema of a committing transaction without its rows, or its rows without its schema: 238
+#      fractured reads, every one inside the COMMIT window of a migration of its slot. swap (49): the live name
+#      resolves to the new table, which reads empty. rename (8): rn_k_1 with the renamed column c1, holding the row
+#      and the pointer from before the migration. drop_rollback (5): kp_k recreated by the transaction reads empty,
+#      or with its column d NULL in every row, or MIN(gen) 162 and MAX(gen) NULL in one statement. chain_view (176):
+#      the rows table counts the migration's row while the view still returns the list before it. TableOpener waits
+#      for the pending change set and resolves the table again (TableOpener.cs:91), but the statement's snapshot and
+#      the views it bound were fixed before the wait; that is where to look. (vorpal d2c31c6d)
+#   2. The schema-pin check of the first schema statement let 8 chain_cols migrations commit on a read that no longer
+#      held: e.g. m19 read cc_0_0's columns at t=26.8 s, its ADD COLUMN waited for the DDL lock until t=47.1 s while
+#      m40 and m41 each added a column and committed, and m19 committed on its stale read (shakedown run). No CADB0502
+#      in the whole run. (vorpal f0f4feb7)
+#   3. The DDL lock is not first come, first served: the longest first-schema-statement wait was 28.8 s, and 88 waits
+#      saw a later transaction take the lock and commit first. (vorpal 2547092a)
+# Also reported, not graded: 2 reads in which camus1 returned a shorter chain_view list than camus2 had returned just
+# before (view bodies are not fenced).
+# RUN f1 (2026-12-02, PASS, image ddl2, no faults). 862 migrations (654 committed), 137,014 observations (1,799 inside
+# a COMMIT window): no fractured read, no non-serial chain, 14 chain_cols migrations refused CADB0502 by the pin check, 1
+# overtaken lock wait (88 in p1). The lock queue makes every first schema statement wait: p50 0.81 s, p99 11.0 s (0.01 s
+# and 20.2 s in p1). The longest stall (54.2 s from t=314.6 s) was the host's: WAL writes on all three nodes went
+# unanswered for up to 11 s (fsync 101 ms, a 15-s gap in host-io.csv), every partition changed leader, the bank's last
+# 16 writes got no answer before the drain ended, and m857's CREATE INDEX on workload_accounts took 25 s and its COMMIT
+# was refused CADB0504 after the 30-s acknowledgement gate, naming a commit on camus2 with no outcome yet. The end state
+# converged and schema changes were accepted 1 s after the run.
+# RUN g1 (2026-12-03, PASS, image ddl3, no faults). 813 migrations (621 committed), no violation, longest commit stall
+# 11.6 s.
+name: ddl-preflight
+cluster:
+  name: ddl-preflight
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl3"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 300s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 6
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  rollback_percent: 15
+  templates:
+    chain_view: 25
+    chain_cols: 10
+    swap: 15
+    rename: 10
+    create_fill: 15
+    drop_rollback: 10
+    shared_index: 5
+    shared_constraint: 5
+    objects: 5
+  object_kinds: [seq, view]
+  require:
+    commits_per_template: 5
+    in_window_observations: 20
+checks:
+  max_recovery_seconds: 60
+  # A correctness arm: the DDL load (index builds on the bank table, fenced commits) sets the bank's rate.
+  grade_recovery: false
+teardown: true

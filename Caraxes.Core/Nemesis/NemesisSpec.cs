@@ -51,7 +51,7 @@ public sealed class NemesisSpec
 public sealed class NemesisEvent
 {
     /// <summary>Fault kind: kill | stop | pause | partition | slow | loss | fill-disk | slow-disk | disk-corrupt | remove-node |
-    /// leader-transfer | clock-skew | backup | add-node | sql | migrate | split.</summary>
+    /// leader-transfer | clock-skew | backup | add-node | sql | migrate | split | kill-ddl-txn | pause-ddl-stager.</summary>
     public string Fault { get; set; } = "";
 
     /// <summary>Target: a node name (camusN) or <c>random</c>.</summary>
@@ -163,6 +163,11 @@ public sealed class NemesisEvent
     /// <summary>Whether the <c>migrate</c> fault rolls its transaction back instead of committing it.</summary>
     public bool Rollback { get; set; }
 
+    /// <summary>How long the <c>kill-ddl-txn</c> fault looks for a transaction that holds the DDL lock, and the
+    /// <c>pause-ddl-stager</c> fault for a migration with a staged constraint, before it gives up. Default 20; refused
+    /// for every other kind.</summary>
+    public int? KillWaitSeconds { get; set; }
+
     /// <summary>The table whose key space the <c>split</c> fault divides, in the workload's database. Default
     /// <c>workload_accounts</c>, the bank table.</summary>
     public string SplitTable { get; set; } = "workload_accounts";
@@ -208,6 +213,12 @@ public sealed class NemesisEvent
 
         if (Fault != "migrate" && (Migration != 0 || Rollback))
             throw new NemesisException($"nemesis event '{Fault}': 'migration' and 'rollback' are only meaningful for the migrate fault");
+
+        if (KillWaitSeconds is not null && Fault is not ("kill-ddl-txn" or "pause-ddl-stager"))
+            throw new NemesisException($"nemesis event '{Fault}': 'kill_wait_seconds' is only meaningful for the kill-ddl-txn and pause-ddl-stager faults");
+
+        if (KillWaitSeconds is < 1)
+            throw new NemesisException($"nemesis event '{Fault}': kill_wait_seconds must be >= 1, got {KillWaitSeconds}");
 
         if (!SqlFault.Expectations.Contains(Expect))
             throw new NemesisException(
