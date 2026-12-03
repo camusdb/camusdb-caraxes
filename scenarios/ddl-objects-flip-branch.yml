@@ -7,7 +7,8 @@
 # forked from the database while migrations commit, and every slot is read in it: a branch is one instant, so it must
 # hold whole versions only, with every chain's rows matching its view, and nothing a COMMIT had not been sent for.
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1): driver bugs, fixed since. The trigger probe reused its row id across the final
@@ -25,6 +26,10 @@
 # held every expectation (flip 0 committed, flip 1 rolled back); 10 of 13 branches forked (3 refused while an index was
 # WriteOnly or DeleteOnly, or CADB0504 while a change set committed), every slot read in them a whole committed version.
 # Commit p50 0.20 s (0.09 s in r2), first-schema-statement wait p50 1.4 s (0.01 s).
+# RUN g1 (2026-12-03, FAIL, image ddl3). 764 migrations (575 committed; objects 246 of 311), both flips held, 8 of 13
+# branches forked. FAIL on one shared_index probe that counted 10,001 entries for 10,000 rows at t=257.2 s (CamusDB
+# feature 43454738), 1 s after two partitions elected new leaders on a host disk stall (the host was busy before the
+# run, load 9.8 on 16 cores). No fault was injected.
 name: ddl-objects-flip-branch
 cluster:
   name: ddl-objects-flip-branch
@@ -38,7 +43,7 @@ cluster:
     inline_functions_enabled: true
     inline_triggers_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes

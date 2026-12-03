@@ -5,7 +5,8 @@
 # first schema statement too; schema pins cover tables, not views, so a lost update there is reported as the 'view-pin'
 # finding (the PostgreSQL rule would serialize it) and fails the run only with fail_on: [view-pin].
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1, no faults). 1,544 migrations (1,229 committed), 3,943 observations inside a
@@ -23,6 +24,8 @@
 # window: no fractured read, no non-serial chain, no view-pin or unfenced finding (5,060 and 3,928 in r1). The pins
 # refuse now: 229 chain_cols and 65 chain_view_unlocked migrations refused CADB0502 (9 and 0 in r1). 9 overtaken lock
 # waits (233); first-schema-statement wait p50 1.81 s, p99 13.1 s (0.01 s and 26.2 s); commit p99 1.41 s (0.49 s).
+# RUN g1 (2026-12-03, PASS, image ddl3, no faults). 1,121 migrations (650 committed), no violation, longest commit stall
+# 17.3 s.
 name: ddl-contended
 cluster:
   name: ddl-contended
@@ -34,7 +37,7 @@ cluster:
   camusdb:
     transactional_ddl_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes

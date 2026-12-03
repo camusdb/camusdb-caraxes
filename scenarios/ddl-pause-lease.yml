@@ -6,7 +6,8 @@
 # (a lost schema update otherwise), and no two committed DDL transactions held the lock at once (ddl-lock-overlap). The
 # statement timeout outlasts the freeze, so the frozen node's clients get their answers after the thaw.
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1). 1,031 migrations (736 committed), 7 refused CADB0502, no two committed DDL
@@ -32,6 +33,9 @@
 # camus3 at t=270.106 s (thaw 270.08 s) still resolved rn_0_0, which m1356 had renamed (its pointer row said rn_0_1);
 # f5 camus2 at t=180.103 s (thaw 180.10 s) resolved sw_0 to m744's table, replaced by m755 at t=179.86 s. Reads of
 # the same kind are in r1, t17d and t17w5 (filed as CamusDB feature 3d5ccabd).
+# RUNS g1-g5 (2026-12-03, image ddl3, all PASS). 1,693-2,245 migrations each; no read on a thawed node from its schema
+# of before the freeze (f3-f5 had 4), no constraint-window violation. g3: 49 shared_constraint migrations refused
+# CADB0099 because a commit on ddl_cw was left without an outcome (task 13's remaining limit).
 name: ddl-pause-lease
 cluster:
   name: ddl-pause-lease
@@ -43,7 +47,7 @@ cluster:
   camusdb:
     transactional_ddl_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes

@@ -12,7 +12,8 @@
 # transaction that lost the DDL lock"). The r1 failure was NULL rows accepted under a committed SET NOT NULL, after the
 # next transaction's SET NOT NULL committed over the frozen one's leftover and the late cleanup took it away.
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18. Run with --skip-build.
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs s1-s3 used ddl2 = 6934e2d6 plus
+# the working tree of tasks 13-18. Run with --skip-build.
 #
 # RUNS s1-s3 (2026-12-02, image ddl2; s2 PASS, s1 and s3 FAIL). 13 freezes caught a migration with a staged SET NOT
 # NULL (s1 3 of 5: its last two found none within 30 s; s2 5; s3 5). In each, another transaction took the lock 29-30 s
@@ -24,6 +25,13 @@
 # s3 6 on camus3 after its thaw at t=260.09 s), as in ddl-pause-lease f3-f5 (CamusDB feature 3d5ccabd), and on a false node-health failure: the fault's freeze was recorded under the
 # event's target (camus1), so camus2's freeze read as a node that stopped on its own. The timeline now names the node
 # the fault froze, and an event that finds no migration fails its injection instead of opening a fault window.
+#
+# RUNS g1-g3 (2026-12-03, image ddl3, all PASS). 13 of 15 freezes caught a migration with a staged SET NOT NULL (g2 and
+# g3: the last found none in 30 s); none of the 13 committed (9 COMMITs refused CADB0502, 4 rolled back); twice a
+# second SET NOT NULL committed during the freeze (g1 over m210, g2 over m86). No constraint-window violation in 62,387
+# constraint writes. After a writer INSERT ended CADB0509 at t=220 s, ddl_cw stayed closed to schema changes for the
+# rest of the run: g2 454 COMMITs refused at the acknowledgement gate (CADB0504), g3 200 statements refused CADB0099
+# (task 13's remaining limit).
 name: ddl-pause-stager
 cluster:
   name: ddl-pause-stager
@@ -35,7 +43,7 @@ cluster:
   camusdb:
     transactional_ddl_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes

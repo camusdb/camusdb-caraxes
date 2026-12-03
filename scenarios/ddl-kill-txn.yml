@@ -5,7 +5,8 @@
 # the migrations must go through again, and a killed transaction must never commit. max_stall_seconds bounds the longest
 # time without a commit, which an abandoned transaction would otherwise stretch to the end of the run.
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1): 18 of 18 kills, none of a transaction that then committed; the stall it
@@ -18,6 +19,8 @@
 # RUN f1 (2026-12-02, PASS, image ddl2). 18 of 18 kills, none of a transaction that then committed; kill to the next
 # commit median 0.42 s, max 15.4 s. 232 migrations (155 committed), longest stall 30.1 s; no fractured read, no
 # non-serial chain.
+# RUN g1 (2026-12-03, PASS, image ddl3). 18 of 18 kills, none of a transaction that then committed; kill to the next
+# commit median 0.32 s, max 15.3 s; 195 migrations (126 committed), longest stall 30.3 s.
 name: ddl-kill-txn
 cluster:
   name: ddl-kill-txn
@@ -29,7 +32,7 @@ cluster:
   camusdb:
     transactional_ddl_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes

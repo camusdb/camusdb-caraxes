@@ -16,8 +16,8 @@
 # staged constraint refusing exactly the rows it must; every node showing the last committed version of every slot at
 # the end, with the DDL lock free and schema changes accepted. A fault-free failure is the most useful outcome.
 #
-# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18 (DDL lock queue, schema overlay
-# cleanup, TableOpener); runs before f1 used ddl1 = cfccd58e. Run with --skip-build, since the scenario
+# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e. Run with --skip-build, since the scenario
 # names its image (a build retags it from the current ~/camusdb tree).
 #
 # RUN p1 (2026-12-01, FAIL, image ddl1, no faults). 1,213 migrations (931 committed), 118,251 observations (1,629 inside
@@ -47,6 +47,8 @@
 # 16 writes got no answer before the drain ended, and m857's CREATE INDEX on workload_accounts took 25 s and its COMMIT
 # was refused CADB0504 after the 30-s acknowledgement gate, naming a commit on camus2 with no outcome yet. The end state
 # converged and schema changes were accepted 1 s after the run.
+# RUN g1 (2026-12-03, PASS, image ddl3, no faults). 813 migrations (621 committed), no violation, longest commit stall
+# 11.6 s.
 name: ddl-preflight
 cluster:
   name: ddl-preflight
@@ -58,7 +60,7 @@ cluster:
   camusdb:
     transactional_ddl_enabled: true
   camusdb_repo: "~/camusdb"
-  image: "caraxes/camusdb:ddl2"
+  image: "caraxes/camusdb:ddl3"
 workload:
   kind: bank
   database: caraxes
