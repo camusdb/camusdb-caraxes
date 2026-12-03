@@ -221,7 +221,11 @@ public sealed class TargetSelectorTests
 
         Assert.That(resolved.Leader.Name, Is.EqualTo("camus2"));
         Assert.That(resolved.Attempts, Is.EqualTo(3));
-        Assert.That(resolved.Waited, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(20)));
+
+        // Two waits of 10 ms between the three sweeps. A timer can fire a little early against the Stopwatch that
+        // measures Waited (19.6 ms on a hosted runner, 2026-12-03), so allow 2 ms per wait: a resolver that did not
+        // wait at all would take microseconds.
+        Assert.That(resolved.Waited, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(16)));
     }
 
     [Test]
