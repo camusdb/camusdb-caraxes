@@ -1,0 +1,92 @@
+# TRANSACTIONAL DDL WHEN AN OPERATOR KILLS THE LOCK HOLDER. One migration in ten is abandoned by its client after its
+# body: it sends neither COMMIT nor ROLLBACK, so its transaction holds the database's DDL lock and every other schema
+# change waits for it. Every 15 s the kill-ddl-txn fault finds the holder with SHOW CLUSTER TRANSACTIONS (holds_ddl_lock)
+# and sends KILL TRANSACTION from another node. The spec says every way a transaction ends frees the lock: after a kill
+# the migrations must go through again, and a killed transaction must never commit. max_stall_seconds bounds the longest
+# time without a commit, which an abandoned transaction would otherwise stretch to the end of the run.
+#
+# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Run with --skip-build.
+#
+# RUN r1 (2026-12-01, FAIL, image ddl1): 18 of 18 kills, none of a transaction that then committed; the stall it
+# reported (293 s) was the driver's, which counted the autocommit client's retries after the window (fixed).
+#
+# RUN r2 (2026-12-01, FAIL, image ddl1). 18 of 18 kills found a holder and killed it, and no killed transaction
+# committed. The next commit came a median 0.20 s after a kill, at most 15.2 s (one kill period: another abandoned
+# transaction took the lock first); the longest stall was 45.0 s, so max_stall_seconds is now 60. FAIL on the findings
+# of ddl-preflight p1: 76 fractured reads in COMMIT windows, 1 chain_cols read that the pin check let commit.
+# RUN f1 (2026-12-02, PASS, image ddl2). 18 of 18 kills, none of a transaction that then committed; kill to the next
+# commit median 0.42 s, max 15.4 s. 232 migrations (155 committed), longest stall 30.1 s; no fractured read, no
+# non-serial chain.
+name: ddl-kill-txn
+cluster:
+  name: ddl-kill-txn
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl2"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 300s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 6
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  rollback_percent: 10
+  abandon_percent: 10
+  templates:
+    chain_view: 25
+    chain_cols: 10
+    swap: 15
+    rename: 10
+    create_fill: 15
+    drop_rollback: 10
+    shared_constraint: 5
+    objects: 5
+  max_stall_seconds: 60
+  require:
+    commits_per_template: 3
+    in_window_observations: 20
+    kills: 3
+nemesis:
+  seed: 1
+  events:
+    - { at: 40s,  fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 55s,  fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 70s,  fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 85s,  fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 100s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 115s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 130s, fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 145s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 160s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 175s, fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 190s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 205s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 220s, fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 235s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 250s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 265s, fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 280s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 295s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+checks:
+  max_recovery_seconds: 60
+  grade_recovery: false
+teardown: true

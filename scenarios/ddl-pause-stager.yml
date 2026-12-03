@@ -1,0 +1,84 @@
+# TRANSACTIONAL DDL: A NODE FREEZES WHILE ITS TRANSACTION HOLDS A STAGED NOT NULL. The targeted form of ddl-pause-lease's
+# r1 failure (vorpal 1ea127ee), which a timed freeze hits only by chance. shared_constraint runs NOT NULL only
+# (constraint_kinds: [nn]) and holds its transaction open 1.5 s after the staged SET NOT NULL answered
+# (stage_hold_ms). Five times the pause-ddl-stager fault waits for a migration in that window and freezes its node for
+# 40 s, longer than the 30 s lease of the DDL lock; the event's target names no node. The lease lapses, a migration on
+# another node takes the lock while the frozen transaction's NOT NULL is still in the shared schema, and the frozen
+# transaction's COMMIT, sent after the thaw, must be refused (CADB0502). Four writers insert NULL into the column three
+# times in four. The check that decides it, constraint-window: a NULL row must be refused (CADB0301) from the moment
+# a SET NOT NULL is staged until its transaction ends, or, once committed, until a committed DROP NOT NULL; it must be
+# accepted when no transaction could have had one in force. A frozen transaction's staged NOT NULL counts only until
+# another transaction's first schema statement takes the lock, since the next holder removes it (the spec's "A
+# transaction that lost the DDL lock"). The r1 failure was NULL rows accepted under a committed SET NOT NULL, after the
+# next transaction's SET NOT NULL committed over the frozen one's leftover and the late cleanup took it away.
+#
+# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18. Run with --skip-build.
+#
+# RUNS s1-s3 (2026-12-02, image ddl2; s2 PASS, s1 and s3 FAIL). 13 freezes caught a migration with a staged SET NOT
+# NULL (s1 3 of 5: its last two found none within 30 s; s2 5; s3 5). In each, another transaction took the lock 29-30 s
+# into the freeze, and the frozen transaction never committed: 7 COMMITs refused CADB0502 (3 with "'ddl_cw_w_not_null'
+# ... was removed while the transaction was open"), 2 refused CADB0504, 4 rolled back (the driver's rollback share).
+# Twice a second SET NOT NULL committed during the freeze (s1 m94 while m85 was frozen; s2 m53 and m54 while m44 was),
+# r1's interleaving. No constraint-window violation in 45,565 constraint writes. FAIL on reads that the thawed node
+# answered from its schema of before the freeze, 7-56 ms after the thaw (s1 3 on camus2 after its thaw at t=80.20 s;
+# s3 6 on camus3 after its thaw at t=260.09 s), as in ddl-pause-lease f3-f5 (CamusDB feature 3d5ccabd), and on a false node-health failure: the fault's freeze was recorded under the
+# event's target (camus1), so camus2's freeze read as a node that stopped on its own. The timeline now names the node
+# the fault froze, and an event that finds no migration fails its injection instead of opening a fault window.
+name: ddl-pause-stager
+cluster:
+  name: ddl-pause-stager
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl2"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 330s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 9
+  observers_per_node: 2
+  writers: 4
+  writer_pause_ms: 20
+  autocommit: 1
+  statement_timeout_seconds: 90
+  probe_timeout_seconds: 90
+  chain_lanes: 1
+  templates:
+    shared_constraint: 50
+    chain_view: 20
+    chain_cols: 10
+    create_fill: 10
+    swap: 10
+  constraint_kinds: [nn]
+  stage_hold_ms: 1500
+  require:
+    commits_per_template: 3
+    in_window_observations: 20
+nemesis:
+  seed: 1
+  events:
+    - { at: 40s,  fault: pause-ddl-stager, target: camus1, duration: 40s, kill_wait_seconds: 30 }
+    - { at: 100s, fault: pause-ddl-stager, target: camus1, duration: 40s, kill_wait_seconds: 30 }
+    - { at: 160s, fault: pause-ddl-stager, target: camus1, duration: 40s, kill_wait_seconds: 30 }
+    - { at: 220s, fault: pause-ddl-stager, target: camus1, duration: 40s, kill_wait_seconds: 30 }
+    - { at: 280s, fault: pause-ddl-stager, target: camus1, duration: 40s, kill_wait_seconds: 30 }
+checks:
+  max_recovery_seconds: 90
+  grade_recovery: false
+teardown: true

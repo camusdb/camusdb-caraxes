@@ -78,6 +78,19 @@ public sealed class RunOptions
     public bool CorrectnessOnly { get; set; }
 }
 
+[Verb("check-ddl", HelpText = "Check a run's DDL history again (ddl-history.jsonl) against the scenario's ddl block, without a cluster")]
+public sealed class CheckDdlOptions
+{
+    [Option("scenario", Required = true, HelpText = "Path to the scenario YAML whose ddl block the run used")]
+    public string Scenario { get; set; } = "";
+
+    [Option("run", Required = true, HelpText = "The run directory (runs/scenarios/<name>[-<tag>]), which holds ddl-history.jsonl and the node logs")]
+    public string Run { get; set; } = "";
+
+    [Option("all", Required = false, Default = false, HelpText = "Print every kept message, not the first five of each class")]
+    public bool All { get; set; }
+}
+
 [Verb("matrix", HelpText = "Run a cartesian sweep of scenarios and write a cross-cell report")]
 public sealed class MatrixOptions
 {

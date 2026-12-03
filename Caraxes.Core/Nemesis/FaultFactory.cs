@@ -14,7 +14,7 @@ namespace Caraxes.Core.Nemesis;
 public static class FaultFactory
 {
     public static readonly IReadOnlyList<string> KnownKinds =
-        ["kill", "stop", "pause", "partition", "slow", "loss", "fill-disk", "slow-disk", "remove-node", "leader-transfer", "clock-skew", "backup", "add-node", "sql", "migrate", "disk-corrupt", "split"];
+        ["kill", "stop", "pause", "partition", "slow", "loss", "fill-disk", "slow-disk", "remove-node", "leader-transfer", "clock-skew", "backup", "add-node", "sql", "migrate", "disk-corrupt", "split", "kill-ddl-txn", "pause-ddl-stager"];
 
     public static void EnsureKnownKind(string kind)
     {
@@ -48,6 +48,8 @@ public static class FaultFactory
         "migrate" => new MigrateFault(context, e.Migration, e.Rollback, TimeSpan.FromSeconds(e.SqlTimeoutSeconds), e.SqlRetries),
         "disk-corrupt" => new DiskCorruptFault(e.Damage!, e.DamageLayer, e.DamageFile, e.DamageSeed, e.DamageCount, context),
         "split" => new SplitFault(context, e.SplitTable, e.SplitIndex, TimeSpan.FromSeconds(e.SplitTimeoutSeconds), e.SplitRetries),
+        "kill-ddl-txn" => new KillDdlTxnFault(context, TimeSpan.FromSeconds(e.KillWaitSeconds ?? 20)),
+        "pause-ddl-stager" => new PauseDdlStagerFault(context, TimeSpan.FromSeconds(e.KillWaitSeconds ?? 20)),
         _ => throw new NemesisException($"unknown fault '{e.Fault}'"),
     };
 

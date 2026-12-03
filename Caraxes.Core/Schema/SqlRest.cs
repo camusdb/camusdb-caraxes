@@ -43,7 +43,9 @@ public static class SqlRest
         string keyword = LeadingKeyword(sql);
         return keyword switch
         {
-            "CREATE" or "ALTER" or "DROP" or "RENAME" or "TRUNCATE" or "COMMENT" or "ANALYZE" => "/execute-sql-ddl",
+            "CREATE" or "ALTER" or "DROP" or "RENAME" or "TRUNCATE" or "COMMENT" or "ANALYZE" or "KILL" => "/execute-sql-ddl",
+            // SET CLUSTER SETTING and RESET CLUSTER SETTING are dispatched as DDL; the query route answers CADB0407.
+            "SET" or "RESET" when LeadingKeyword(sql.TrimStart()[keyword.Length..]) == "CLUSTER" => "/execute-sql-ddl",
             "INSERT" or "UPDATE" or "DELETE" or "UPSERT" or "REPLACE" => "/execute-sql-non-query",
             _ => "/execute-sql-query",
         };
@@ -100,13 +102,22 @@ public static class SqlRest
             if (r.ValueKind == JsonValueKind.Number)
                 affected = r.GetInt32();
             else if (r.ValueKind == JsonValueKind.Array)
-                foreach (JsonElement row in r.EnumerateArray())
-                    rows.Add(row.ValueKind == JsonValueKind.Array
-                        ? row.EnumerateArray().Select(v => v.Clone()).ToArray()
-                        : [row.Clone()]);
+                AddRows(r, rows);
         }
 
+        // A write with RETURNING answers its row count in "rows" and the returned rows here.
+        if (root.TryGetProperty("returningRows", out JsonElement returning) && returning.ValueKind == JsonValueKind.Array)
+            AddRows(returning, rows);
+
         return new SqlAnswer(status == "ok", code, message, affected, columns, rows);
+    }
+
+    private static void AddRows(JsonElement array, List<JsonElement[]> rows)
+    {
+        foreach (JsonElement row in array.EnumerateArray())
+            rows.Add(row.ValueKind == JsonValueKind.Array
+                ? row.EnumerateArray().Select(v => v.Clone()).ToArray()
+                : [row.Clone()]);
     }
 
     private static string Text(JsonElement e, string name)

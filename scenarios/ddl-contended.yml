@@ -1,0 +1,84 @@
+# TRANSACTIONAL DDL, CONTENDED, NO FAULTS. Twelve migrators on one lane of each template, so nearly every migration waits
+# for the DDL lock or finds the schema moved under it: the CADB0502 and CADB0504 paths and the hand-off of the lock are
+# the subject. chain_cols reads its table before its first schema statement, so a commit in between must refuse its
+# first schema statement (the schema-pin check, counted as base_moved). chain_view_unlocked reads its view before its
+# first schema statement too; schema pins cover tables, not views, so a lost update there is reported as the 'view-pin'
+# finding (the PostgreSQL rule would serialize it) and fails the run only with fail_on: [view-pin].
+#
+# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Run with --skip-build.
+#
+# RUN r1 (2026-12-01, FAIL, image ddl1, no faults). 1,544 migrations (1,229 committed), 3,943 observations inside a
+# COMMIT window, 16 migrations refused CADB0502. Findings:
+#   1. 30 chain_cols migrations committed on a read that no longer held (non-serial-schema); each had waited at its
+#      first schema statement, whose pin check refused none. The 9 refused CADB0502 were all refused at COMMIT, by the
+#      base-version check. (vorpal f0f4feb7)
+#   2. chain_view_unlocked: a view read before the first schema statement is not pinned, and with twelve migrators the
+#      view's list loses committed entries (17,652 view-pin findings, e.g. m55 committed and is missing from the final
+#      chain). Under the PostgreSQL rule the reader's lock on the view would have serialized them. (vorpal a0f3f281)
+#   3. The DDL lock: 233 first schema statements saw a later transaction take the lock and commit first; the longest
+#      wait was 29.4 s.
+#   4. As in ddl-preflight p1: 498 fractured reads in COMMIT windows outside the unlocked chains.
+# RUN f1 (2026-12-02, PASS, image ddl2, no faults). 1,122 migrations (642 committed), 3,172 observations inside a COMMIT
+# window: no fractured read, no non-serial chain, no view-pin or unfenced finding (5,060 and 3,928 in r1). The pins
+# refuse now: 229 chain_cols and 65 chain_view_unlocked migrations refused CADB0502 (9 and 0 in r1). 9 overtaken lock
+# waits (233); first-schema-statement wait p50 1.81 s, p99 13.1 s (0.01 s and 26.2 s); commit p99 1.41 s (0.49 s).
+name: ddl-contended
+cluster:
+  name: ddl-contended
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl2"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 300s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 12
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  autocommit_pause_ms: 200
+  rollback_percent: 10
+  chain_lanes: 1
+  chain_length: 30
+  swap_slots: 1
+  rename_slots: 1
+  keep_slots: 1
+  shared_index_slots: 1
+  object_slots: 1
+  templates:
+    chain_view: 20
+    chain_cols: 15
+    chain_view_unlocked: 10
+    swap: 15
+    rename: 10
+    create_fill: 10
+    drop_rollback: 10
+    shared_index: 3
+    shared_constraint: 5
+    objects: 2
+  require:
+    commits_per_template: 5
+    base_moved: 1
+    in_window_observations: 50
+checks:
+  max_recovery_seconds: 60
+  grade_recovery: false
+teardown: true

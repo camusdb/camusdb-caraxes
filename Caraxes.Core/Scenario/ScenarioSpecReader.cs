@@ -24,7 +24,17 @@ public static class ScenarioSpecReader
     {
         "name", "cluster", "workload", "nemesis", "checks", "teardown", "settle_seconds",
         "capture_node_logs", "node_log_tail", "drain_observation_seconds", "drain_observation_interval_seconds",
-        "precondition_device_gb", "elle", "backup_verify", "schema_verify",
+        "precondition_device_gb", "elle", "backup_verify", "schema_verify", "ddl",
+    };
+
+    private static readonly HashSet<string> AllowedDdlKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "database", "start_after", "run_for", "migrators", "observers_per_node", "observer_pause_ms", "writers", "writer_pause_ms",
+        "autocommit", "autocommit_pause_ms", "autocommit_big_rows", "rollback_percent", "abandon_percent",
+        "statement_timeout_seconds", "probe_timeout_seconds", "retries", "templates", "chain_lanes", "chain_length",
+        "swap_slots", "rename_slots", "keep_slots", "keep_rows", "fill_rows", "fill_cap", "shared_index_slots",
+        "shared_table", "shared_column", "object_slots", "object_kinds", "constraint_kinds", "stage_hold_ms", "setting_flips", "branch_every",
+        "converge_timeout_seconds", "stable_seconds", "require", "fail_on", "max_stall_seconds",
     };
 
     private static readonly HashSet<string> AllowedSchemaVerifyKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -135,6 +145,7 @@ public static class ScenarioSpecReader
         RejectNested(root, "elle", AllowedElleKeys);
         RejectNested(root, "backup_verify", AllowedBackupVerifyKeys);
         RejectNested(root, "schema_verify", AllowedSchemaVerifyKeys);
+        RejectNested(root, "ddl", AllowedDdlKeys);
     }
 
     private static void RejectNested(Dictionary<string, object> root, string section, HashSet<string> allowed)

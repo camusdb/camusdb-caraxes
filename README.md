@@ -59,7 +59,10 @@ below), `slow-disk` (cap one node's block writes with cgroup `io.max` — a slow
 below), `disk-corrupt` (damage one data file of a SIGKILLed node, restart on heal, see below), `clock-skew` (move one
 node's wall clock forward or back, see below), `remove-node`
 (drain via `/v1/cluster/leave`, a one-way scale-down), `sql` (an online schema change or bulk write, see
-below), and `split` (a range split of the workload's table at a chosen moment, see below). Targets are a node name, `random` (seeded, reproducible), or `zone:<name>` (every node in a failure zone — the fault
+below), `migrate` (a schema migration in one transaction, see below), `kill-ddl-txn` (`KILL TRANSACTION` of the
+transaction that holds the DDL lock, see the `ddl:` workload below), `pause-ddl-stager` (SIGSTOP the node of a DDL
+migration with a staged constraint, see the `ddl:` workload below), and `split` (a range split of the workload's table
+at a chosen moment, see below). Targets are a node name, `random` (seeded, reproducible), or `zone:<name>` (every node in a failure zone — the fault
 applies to each, so `kill` of a zone kills the whole zone together). Every healable fault still in
 effect when the workload finishes is healed on the way out, so the cluster is never left broken.
 
@@ -447,6 +450,131 @@ nemesis:
 ```
 
 See `scenarios/schema-transaction-kill.yml`.
+
+### Transactional DDL workload (`ddl:`)
+
+A `ddl:` block runs a transactional-DDL workload from the host, beside the scenario's workload, and checks its history
+against the contract of CamusDB's transactional DDL (`docs/transactions-locking-and-isolation.md` §9.7,
+`docs/distributed-schema-architecture.md` §9.2). It runs on the host because the gRPC transaction session has no DDL
+entry point, while the REST routes take DDL on a transaction handle, and because one process gives every client one
+clock, which the real-time checks need. That clock starts with the nemesis, so the history and `timeline.jsonl` line up.
+The workload beside it keeps the shared tables under writes; with `kind: bank`, its ledger checks still apply.
+
+Clients:
+
+- **Migrators** (`migrators`) run one template at a time in an explicit transaction on a random node, and end it with
+  COMMIT, ROLLBACK (`rollback_percent`) or nothing (`abandon_percent`: the client walks away and the transaction holds
+  the DDL lock until it is killed or the run ends). A migration refused with `CADB0502` or `CADB0504` runs again from
+  BEGIN as a new migration with a new id, up to `retries`. A COMMIT answered `CADB0509` is sent again on the same
+  transaction, and a COMMIT that nobody answers leaves the migration `unknown`.
+- **Observers** (`observers_per_node`) are bound to a node each and read the templates' objects, one statement per read,
+  so a read binds one schema and one snapshot.
+- **Writers** (`writers`) write rows that a staged constraint must refuse, and valid rows that nothing may refuse.
+- **Autocommit** clients (`autocommit`) create and drop tables and build an index outside transactions: the path that
+  shares the DDL lock.
+
+Templates (`templates:` gives each a weight). Every object and row a migration makes carries its id.
+
+| Template | Inside the transaction | What a read must never see |
+|---|---|---|
+| `chain_view` | COMMENT on the chain's rows table (takes the lock), read the list a view returns, replace the view with the list plus its id, insert a row keyed by its id | two commits that read the same list (a lost schema update), a list next to a different number of rows |
+| `chain_cols` | read a table's columns (pins its layout), then add a column named for its id | the same, through the pin check of the first schema statement |
+| `chain_view_unlocked` | `chain_view` with the read before the first schema statement | reported as the `view-pin` finding: schema pins cover tables, not views |
+| `swap` | fill a new table, drop the live one, rename the new one into its name | the live name missing, two generations, a partial one |
+| `rename` | `a → mid → b` with its column and a pointer row | the middle name, a name with another name's column, a pointer that disagrees |
+| `create_fill` | a table, its rows, an index, a filled column and a CHECK; later a drop | a table without all of its parts |
+| `drop_rollback` | drop a table (after updating rows), an index or a column and roll back; or drop and recreate with the same contents and commit | a row, an index entry or the column missing |
+| `shared_index` | `CREATE INDEX` on `shared_table` (an online build), commit or roll back; or drop it | the index readable before COMMIT, short an entry, or there after ROLLBACK |
+| `shared_constraint` | CHECK, NOT NULL or FOREIGN KEY staged on the writers' table; or dropped | a row accepted while the constraint was in force, refused while it was not |
+| `objects` | sequences, views, inline functions and triggers (`object_kinds`) created, replaced and dropped | a version that was never committed, or replaced |
+
+The checker treats each slot as a register whose versions are the migrations that write it, in the order of their
+COMMITs, and each chain as a list register held in the schema alone. Violations, which fail the run:
+
+- `dirty-read`: a version of a migration that never committed. `early-read`: one whose COMMIT was not sent before the
+  read ended. `stale-read`: an older version after a COMMIT that replaced it was answered (when COMMIT returns, every
+  live node has the change). `impossible-read`: a value no version held.
+- `fractured-read`: part of a migration without the rest.
+- `non-monotonic`: a read that goes back behind what a read that ended before it began saw, through a table every
+  migration of the slot changes. Such a read waits for a pending change set, so this cannot happen.
+- `lost-schema-update`, `non-serial-schema`, `chain-divergence`: a chain that is not one serial history, or a commit
+  missing from it.
+- `ddl-lock-overlap`: two committed DDL transactions of one database that held the DDL lock at once. A transaction whose
+  only change is a staged CHECK or NOT NULL is left out; it proposes no change set.
+- `constraint-window`: a row accepted while a staged constraint was certainly in force, or refused by one that was
+  certainly not there.
+- `kill`: a transaction that `KILL TRANSACTION` ended, and that committed.
+- `flip`, `branch`, `end-state`, `stall`: see below.
+
+Findings are reported and fail the run only when `fail_on` names their class:
+
+- `non-monotonic-unfenced`: the same going back through a new name, a view, a sequence or a function. Nothing fences
+  these: a node resolves a name that is not in the shared schema without waiting for a pending change set
+  (`TableOpener`), so between the first node's publish and COMMIT's return one node can show a new table and another not.
+- `view-pin`: the anomalies of `chain_view_unlocked`.
+- `unexpected-refusal`: a migration refused with a code the templates do not expect.
+- `autocommit`: an autocommit statement refused with such a code.
+
+After the workload, on the quiescent cluster, the driver waits for no transaction to hold the DDL lock
+(`SHOW CLUSTER TRANSACTIONS`). It then reads every slot the run touched on every node until two reads `stable_seconds`
+apart agree, and requires each node to accept a schema change. At the end, every node must show the last committed
+version of every slot (`end-state`). A COMMIT without an answer is settled by what the reads show, as Jepsen does for
+operations of unknown outcome.
+
+Setting flips (`setting_flips: [{ at, hold, outcome }]`) pause the migrators and the autocommit client, and turn
+`transactional_ddl_enabled` off and on again. A transaction that changed the schema before the turn keeps its rule: its
+tables stay invisible until it ends, then whole or absent on every node as its answer says. It ends before the next
+transaction begins: that one, begun with the setting off, commits its schema statement at once (its table survives its
+ROLLBACK), which would move the schema under the first and refuse its COMMIT with `CADB0502`, as documented. One begun
+after the setting is on again rolls its schema statement back (`flip`).
+`branch_every` forks a branch of the database at that interval while migrations commit, reads every slot in it, and drops
+it. A branch is one instant of its source, so it must hold whole versions only (`branch`). `max_stall_seconds` fails the
+run when no DDL transaction committed for longer than that while the migrators ran (`stall`); the longest stall is
+always reported.
+
+The verdict also reports the longest wait of a first schema statement for the DDL lock and how many waits saw a later
+transaction take the lock and commit first, and, with `kill-ddl-txn`, the time from each kill to the next commit.
+
+`require:` sets coverage; a run below it fails as VACUOUS:
+
+- `commits_per_template`: committed migrations of each template.
+- `base_moved`: migrations refused with `CADB0502`.
+- `in_window_observations`: reads made while a migration of their slot was committing.
+- `unknown_commits`: COMMITs without an answer.
+- `resolver_lines`: node log lines of the resolver ending a change set its transaction left pending.
+- `kills`: transactions killed while they held the lock.
+
+The `kill-ddl-txn` nemesis fault finds a transaction that holds the DDL lock of the workload's database, preferring one
+held on another node. It sends `KILL TRANSACTION` from its target, waiting up to `kill_wait_seconds` (default 20) for a
+holder to appear.
+
+The `pause-ddl-stager` fault freezes (SIGSTOP, as `pause`) the node of a migration that has staged a constraint on a
+shared table and not sent COMMIT yet, waiting up to `kill_wait_seconds` (default 20) for one; it freezes nothing when
+none shows up, and its target names no node. The heal thaws the node it froze, and both go to the history as notes.
+`constraint_kinds` (any of `ck`, `nn`, `fk`; all three by default) limits the kinds `shared_constraint` stages and the
+writers break, and `stage_hold_ms` keeps a `shared_constraint` transaction open that long after its staged constraint
+answered. A staged constraint must refuse from its statement on until its transaction ends, except that a transaction
+whose lock lapsed holds it only until another transaction's first schema statement takes the lock (the next holder
+removes the elements of a transaction that lost the lock).
+
+The history goes to `ddl-history.jsonl` in the run directory, and the findings to `artifacts/run/ddl-verify.json`.
+`caraxes check-ddl --scenario <yml> --run <run dir>` checks a history again without a cluster.
+
+```yaml
+cluster:
+  camusdb: { transactional_ddl_enabled: true }
+ddl:
+  migrators: 6
+  templates: { chain_view: 25, swap: 15, rename: 10, create_fill: 15, drop_rollback: 10, shared_index: 5 }
+  require: { commits_per_template: 5, in_window_observations: 20 }
+nemesis:
+  events:
+    - { at: 40s, fault: kill-ddl-txn, target: camus1 }
+```
+
+See `scenarios/ddl-preflight.yml` (no faults), `ddl-contended.yml`, `ddl-kill.yml`, `ddl-pause-lease.yml` (pauses longer
+than the DDL lock's lease), `ddl-kill-txn.yml`, `ddl-partition.yml`, `ddl-objects-flip-branch.yml` and `ddl-pause-stager.yml` (freezes aimed at a
+staged NOT NULL).
 
 ### Bank-transfer invariant workload
 

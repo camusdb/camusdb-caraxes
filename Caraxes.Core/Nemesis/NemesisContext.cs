@@ -101,6 +101,36 @@ public sealed class NemesisContext
             splitOutcomes.Add(outcome);
     }
 
+    private readonly List<Caraxes.Core.Ddl.DdlKillRecord> ddlKills = [];
+
+    /// <summary>Every <c>kill-ddl-txn</c> event's outcome. Also written to <see cref="DdlHistory"/> when the scenario runs
+    /// a <c>ddl:</c> block, on its clock (<see cref="DdlNow"/>).</summary>
+    public IReadOnlyList<Caraxes.Core.Ddl.DdlKillRecord> DdlKills
+    {
+        get
+        {
+            lock (sqlGate)
+                return ddlKills.ToList();
+        }
+    }
+
+    public void RecordDdlKill(Caraxes.Core.Ddl.DdlKillRecord record)
+    {
+        lock (sqlGate)
+            ddlKills.Add(record);
+        DdlHistory?.Add(record);
+    }
+
+    /// <summary>The history of the scenario's DDL driver, when it has one.</summary>
+    public Caraxes.Core.Ddl.DdlHistory? DdlHistory { get; set; }
+
+    /// <summary>The DDL driver's clock, in milliseconds; a fault that writes to <see cref="DdlHistory"/> stamps with it.</summary>
+    public Func<double>? DdlNow { get; set; }
+
+    /// <summary>A DDL migration that has staged a constraint on a shared table and not sent COMMIT yet (its node, id and
+    /// staging statement), or null; the <c>pause-ddl-stager</c> fault freezes its node.</summary>
+    public Func<(string Node, long Id, string Sql)?>? DdlStager { get; set; }
+
     public ClusterOrchestrator? Orchestrator { get; }
 
     /// <summary>Bound on the restore that seeds a joiner; the node aborts a restore whose request is cut off.</summary>

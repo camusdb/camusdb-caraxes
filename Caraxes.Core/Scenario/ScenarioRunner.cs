@@ -178,6 +178,14 @@ public sealed class ScenarioRunner
                     .ConfigureAwait(false);
             }
 
+            // Still up, and quiescent: every node is read back for what the DDL transactions left.
+            if (ddlDriver is not null && ddlDriver.SetupError is null)
+            {
+                Console.WriteLine("==> reading the end state of the DDL workload on the live cluster");
+                List<NodePlan> ddlNodes = plan.Nodes.Concat(nemesisContext?.JoinedNodes.Select(j => j.Node) ?? []).ToList();
+                await ddlDriver.VerifyEndStateAsync(ddlNodes, cancellationToken).ConfigureAwait(false);
+            }
+
             // Still up, and quiescent: the chain is closed over the final ledger and the live
             // fingerprint is read now, so the rehearsal after teardown has something exact to match.
             if (scenario.BackupVerify is not null)
@@ -247,8 +255,15 @@ public sealed class ScenarioRunner
                 $"{plan.ProjectName}-elle", cancellationToken).ConfigureAwait(false);
         }
 
-        return Finalize(BuildVerdict(run!, artifactsDir, notes), init, run);
+        ScenarioVerdict verdict = BuildVerdict(run!, artifactsDir, notes);
+        ddlDriver?.Dispose();
+        return Finalize(verdict, init, run);
     }
+
+    /// <summary>The transactional DDL workload, when the scenario runs one; built per run.</summary>
+    private Caraxes.Core.Ddl.DdlDriver? ddlDriver;
+
+    private Caraxes.Core.Ddl.DdlCheckResult? ddlResult;
 
     /// <summary>Elle's verdict on an append run's history; null when no check ran.</summary>
     private ElleResult? elleResult;
@@ -385,6 +400,20 @@ public sealed class ScenarioRunner
         Task hostIoTask = hostIo.RunAsync(sideStop.Token);
         nemesisContext = new NemesisContext(
             probes, orchestrator, TimeSpan.FromSeconds(scenario.BackupVerify?.RestoreTimeoutSeconds ?? 3600), scenario.Workload.Database);
+
+        // Started with the nemesis, so its clock and the timeline's start together.
+        Task? ddlTask = null;
+        if (scenario.Ddl is not null)
+        {
+            ddlDriver = new Caraxes.Core.Ddl.DdlDriver(
+                scenario.Ddl, scenario.Workload.Database, scenario.Workload.Warmup, scenario.Workload.Duration, plan.Nodes,
+                Path.Combine(runDir, "ddl-history.jsonl"));
+            nemesisContext.DdlHistory = ddlDriver.History;
+            nemesisContext.DdlNow = ddlDriver.Now;
+            nemesisContext.DdlStager = ddlDriver.FindStager;
+            ddlTask = ddlDriver.RunAsync(sideStop.Token, cancellationToken);
+        }
+
         Task? nemesisTask = scenario.Nemesis is null
             ? null
             : new NemesisRunner(plan, nemesisContext).RunAsync(scenario.Nemesis, timelinePath, sideStop.Token);
@@ -407,6 +436,16 @@ public sealed class ScenarioRunner
                 // The nemesis is best-effort decoration around the workload; its failure is a note,
                 // never the thing that decides the verdict.
                 notes.Add($"nemesis reported: {e.Message}");
+            }
+
+            try
+            {
+                if (ddlTask is not null)
+                    await ddlTask.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                notes.Add($"ddl driver reported: {e.GetType().Name}: {e.Message}");
             }
 
             try
@@ -692,6 +731,7 @@ public sealed class ScenarioRunner
         GradeSqlStatements(notes, ref passed);
         GradeSplits(notes, ref passed);
         GradeMigrations(notes, ref passed);
+        GradeDdl(outputDir, notes, ref passed);
         GradeSchemaVerify(outputDir, notes, ref passed);
         GradeDivergentApply(outputDir, notes, ref passed);
         GradeSuspend(notes, ref passed);
@@ -880,6 +920,81 @@ public sealed class ScenarioRunner
             notes.Add("  CHECK FAILED: VACUOUS: no migration committed");
             passed = false;
         }
+    }
+
+    /// <summary>
+    /// Runs <see cref="Caraxes.Core.Ddl.DdlChecker"/> over the DDL history, with the resolver lines of the captured node
+    /// logs, writes <c>ddl-verify.json</c>, and fails the run on a violation, a finding the scenario grades, or a coverage
+    /// shortfall (VACUOUS).
+    /// </summary>
+    private void GradeDdl(string outputDir, List<string> notes, ref bool passed)
+    {
+        if (scenario.Ddl is not { } spec)
+            return;
+
+        if (ddlDriver is null)
+        {
+            notes.Add("  CHECK FAILED: ddl: the driver did not run (the workload or seeding failed before it)");
+            passed = false;
+            return;
+        }
+
+        if (ddlDriver.SetupError is not null)
+        {
+            notes.Add($"  CHECK FAILED: ddl: the setup failed, so no migration ran: {ddlDriver.SetupError}");
+            passed = false;
+            return;
+        }
+
+        int resolverLines = 0;
+        if (Directory.Exists(outputDir))
+            foreach (string log in Directory.GetFiles(outputDir, "node-log-*.txt"))
+                resolverLines += File.ReadLines(log).Count(l => l.Contains("Resolved change set", StringComparison.Ordinal)
+                                                               && l.Contains("left pending", StringComparison.Ordinal));
+
+        Caraxes.Core.Ddl.DdlCheckResult result = Caraxes.Core.Ddl.DdlChecker.Check(ddlDriver.History.Snapshot(), spec, resolverLines);
+        ddlResult = result;
+        Directory.CreateDirectory(outputDir);
+        File.WriteAllText(Path.Combine(outputDir, "ddl-verify.json"), JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+
+        bool ok = result.Passed(spec);
+        int migrations = result.Templates.Values.Sum(t => t.Migrations);
+        notes.Add(
+            $"ddl: {(ok ? "PASS" : "FAIL")} — {migrations:N0} migration(s): {result.Templates.Values.Sum(t => t.Committed):N0} committed, " +
+            $"{result.Templates.Values.Sum(t => t.Aborted):N0} aborted, {result.UnknownCommits:N0} without an answer, {result.BaseMoved:N0} refused because the schema moved; " +
+            $"{result.Observations:N0} observation(s) ({result.FencedObservations:N0} fenced, {result.InWindowObservations:N0} inside a COMMIT window, " +
+            $"{result.ErrorObservations:N0} unread), {result.FinalObservations:N0} end-state read(s); {result.Writes:N0} constraint write(s) " +
+            $"({result.WritesRefusedByConstraint:N0} refused by a constraint), {result.Autocommit:N0} autocommit statement(s), " +
+            $"{result.Kills:N0} of {result.KillAttempts:N0} kill(s)" +
+            (result.KillToCommitMedianSeconds is double k50 ? $" (next commit after a kill: median {k50:0.00} s, max {result.KillToCommitMaxSeconds:0.00} s)" : "") +
+            $", {result.BranchesCreated:N0} of {result.Branches:N0} branch(es), {result.Flips} setting flip(s), " +
+            $"{result.ResolverLines} resolver line(s); longest commit stall {result.LongestStallSeconds?.ToString("0.0") ?? "?"} s, " +
+            $"longest wait for the DDL lock {result.LongestLockWaitSeconds?.ToString("0.0") ?? "?"} s ({result.OvertakenLockWaits:N0} wait(s) overtaken by a later transaction) " +
+            "(ddl-verify.json, ddl-history.jsonl)");
+        notes.Add("  ddl by template: " + string.Join("; ", result.Templates.Select(t =>
+            $"{t.Key} {t.Value.Committed}/{t.Value.Migrations} committed, commit p50 {t.Value.CommitP50Ms:0} ms" +
+            (t.Value.Codes.Count > 0 ? $" ({string.Join(", ", t.Value.Codes.Select(c => $"{c.Key} {c.Value}"))})" : ""))));
+
+        foreach (IGrouping<string, Caraxes.Core.Ddl.DdlFinding> group in result.Violations.GroupBy(v => v.Class))
+        {
+            notes.Add($"  CHECK FAILED: ddl {group.Key}: {result.ViolationCounts[group.Key]:N0} violation(s)");
+            foreach (Caraxes.Core.Ddl.DdlFinding violation in group.Take(5))
+                notes.Add($"    {violation.Message}");
+        }
+
+        foreach (IGrouping<string, Caraxes.Core.Ddl.DdlFinding> group in result.Findings.GroupBy(f => f.Class))
+        {
+            bool graded = spec.FailsOn(group.Key);
+            notes.Add($"  {(graded ? "CHECK FAILED: " : "")}ddl finding {group.Key}{(graded ? "" : " (not graded)")}: {result.FindingCounts[group.Key]:N0}");
+            foreach (Caraxes.Core.Ddl.DdlFinding finding in group.Take(3))
+                notes.Add($"    {finding.Message}");
+        }
+
+        foreach (string vacuous in result.Vacuous)
+            notes.Add($"  CHECK FAILED: VACUOUS: ddl: {vacuous}");
+
+        if (!ok)
+            passed = false;
     }
 
     /// <summary>
@@ -1546,6 +1661,22 @@ public sealed class ScenarioRunner
             tpcc = scenario.Workload.Kind == "tpcc"
                 ? WorkloadArtifacts.ReadTpcc(Path.Combine(runDir, "artifacts", "run"))
                 : null,
+            ddl = ddlResult is null
+                ? null
+                : new
+                {
+                    passed = scenario.Ddl is not null && ddlResult.Passed(scenario.Ddl),
+                    migrations = ddlResult.Templates.Values.Sum(t => t.Migrations),
+                    committed = ddlResult.Templates.Values.Sum(t => t.Committed),
+                    unknownCommits = ddlResult.UnknownCommits,
+                    baseMoved = ddlResult.BaseMoved,
+                    observations = ddlResult.Observations,
+                    inWindowObservations = ddlResult.InWindowObservations,
+                    violations = ddlResult.ViolationCounts,
+                    findings = ddlResult.FindingCounts,
+                    vacuous = ddlResult.Vacuous,
+                    longestStallSeconds = ddlResult.LongestStallSeconds,
+                },
             camusdbGitCommit = TryGitCommit(scenario.Cluster.EffectiveCamusdbRepo),
             initExitCode = init?.ExitCode,
             runExitCode = run?.ExitCode,

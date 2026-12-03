@@ -1,0 +1,83 @@
+# TRANSACTIONAL DDL OF EVERY OBJECT KIND, A SETTING FLIP, AND BRANCHES. The objects template creates, replaces and drops
+# sequences, views, inline C# functions and inline C# triggers in transactions, each tagged with its migration's id.
+# Twice the driver pauses the migrators and turns transactional_ddl_enabled off and on around a transaction that
+# straddles the change: that transaction keeps the rule it began with (its tables stay invisible until its end, then
+# whole or absent as its answer says), a transaction begun with the setting off commits its schema statement at once
+# (its table survives its ROLLBACK), and one begun after the setting is on again rolls it back. Every 20 s a branch is
+# forked from the database while migrations commit, and every slot is read in it: a branch is one instant, so it must
+# hold whole versions only, with every chain's rows matching its view, and nothing a COMMIT had not been sent for.
+#
+# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Run with --skip-build.
+#
+# RUN r1 (2026-12-01, FAIL, image ddl1): driver bugs, fixed since. The trigger probe reused its row id across the final
+# read's rounds (CADB0300 duplicate key at the end), and T2's schema statement, which commits at once with the setting
+# off, moved the schema under T1, whose COMMIT was then refused CADB0502 as documented, so neither flip committed.
+#
+# RUN r2 (2026-12-01, FAIL, image ddl1). 1,337 migrations (1,056 committed; objects 440 of 534, over sequences, views,
+# C# functions and triggers), no violation on any object slot. Flip 0 committed its straddling transaction and flip 1
+# rolled it back, and every expectation held on every node: invisible until the end, then whole or absent; the table of
+# a transaction begun with the setting off kept after its ROLLBACK; the one begun after the setting was on again gone.
+# 8 of 13 branches forked (refused while a staged index was WriteOnly, or CADB0504 while a change set committed), and
+# every slot read in them was a whole committed version. FAIL on the findings of ddl-preflight p1: 125 fractured reads
+# in COMMIT windows and 4 chain_cols reads that the pin check let commit.
+# RUN f1 (2026-12-02, PASS, image ddl2). 779 migrations (577 committed; objects 246 of 320), no violation. Both flips
+# held every expectation (flip 0 committed, flip 1 rolled back); 10 of 13 branches forked (3 refused while an index was
+# WriteOnly or DeleteOnly, or CADB0504 while a change set committed), every slot read in them a whole committed version.
+# Commit p50 0.20 s (0.09 s in r2), first-schema-statement wait p50 1.4 s (0.01 s).
+name: ddl-objects-flip-branch
+cluster:
+  name: ddl-objects-flip-branch
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+    inline_functions_enabled: true
+    inline_triggers_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl2"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 300s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 6
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  templates:
+    chain_view: 15
+    chain_cols: 5
+    swap: 10
+    rename: 5
+    create_fill: 10
+    drop_rollback: 5
+    shared_index: 3
+    shared_constraint: 5
+    objects: 40
+  object_slots: 3
+  object_kinds: [seq, view, fn, trg]
+  setting_flips:
+    - { at: 90s,  hold: 10s, outcome: commit }
+    - { at: 200s, hold: 10s, outcome: rollback }
+  branch_every: 20s
+  require:
+    commits_per_template: 3
+    in_window_observations: 20
+checks:
+  max_recovery_seconds: 60
+  grade_recovery: false
+teardown: true

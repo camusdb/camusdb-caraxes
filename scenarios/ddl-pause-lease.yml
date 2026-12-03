@@ -1,0 +1,90 @@
+# TRANSACTIONAL DDL WHEN THE DDL LOCK'S LEASE RUNS OUT. Each node in turn is frozen (SIGSTOP) for 40 s, longer than the
+# 30 s lease of the DDL lock, while migrations run on every node. A frozen node stops renewing the lock of the transaction
+# it holds, so the lease lapses and another node's migration takes the lock while the first transaction is still open.
+# The spec says a lost lock costs serialization only: the first transaction's COMMIT, sent after the thaw, must be
+# refused because the schema moved under it (CADB0502). The checks that decide it: every chain stays one serial history
+# (a lost schema update otherwise), and no two committed DDL transactions held the lock at once (ddl-lock-overlap). The
+# statement timeout outlasts the freeze, so the frozen node's clients get their answers after the thaw.
+#
+# Image ddl2 = CamusDB 6934e2d6 plus the uncommitted fixes of vorpal tasks 13-18; runs before f1 used ddl1 = cfccd58e.
+# Run with --skip-build.
+#
+# RUN r1 (2026-12-01, FAIL, image ddl1). 1,031 migrations (736 committed), 7 refused CADB0502, no two committed DDL
+# transactions held the lock at once, and the resolver ended one change set left pending (abort). Findings:
+#   1. A change set stayed pending for good again (2815db5f7c2c40df81525c0b881c32a8, on kp_0): at the end every node
+#      refused statements on kp_0 and every schema change CADB0504, 202 s after the run (see ddl-kill r1).
+#   2. A committed SET NOT NULL was not enforced: m291 staged NOT NULL on camus1 at t=50.0 s, camus1 froze, its COMMIT
+#      was refused CADB0502 at t=90.37 s, and NULL rows were still refused CADB0301 until t~100.3 s (80 rows). m325
+#      committed SET NOT NULL at t=92.79 s in 10 ms (over m291's leftover), and when the leftover went at t~100.3 s the
+#      constraint went with it: 69 NULL rows were accepted until m604 dropped it at t=109.7 s (vorpal 1ea127ee).
+#   3. As in ddl-preflight p1: 541 fractured reads in COMMIT windows, 15 chain_cols reads that the pin check let commit.
+# The longest commit stall it reports (419 s) includes the pending change set and the autocommit client's tail after
+# the window, which this build still counted; the driver now ends the window with the migrators.
+# RUN f1 (2026-12-02, PASS, image ddl2). 1,787 migrations (1,153 committed), 274 refused CADB0502 (272 chain_cols). No
+# change set left pending; the end state converged and schema changes were accepted 0.3 s after the run; no fractured
+# read, no non-serial chain, no constraint-window violation, no two committed DDL transactions holding the lock at once.
+# The longest stall (40.3 s from t=230 s) is the camus3 freeze. This run did not reproduce r1's trigger for vorpal
+# 1ea127ee: no shared_constraint migration was open on a node while it was frozen.
+# RUNS f2-f5 (2026-12-02, image ddl2; f2 PASS, f3-f5 FAIL). Each run ended converged (6.6-6.7 s), schema changes
+# accepted within 0.7 s; no constraint-window violation, no lock overlap. FAIL on reads that the thawed node answered
+# from its schema of before the freeze, 1-22 ms after the thaw: f3 camus1 at t=90.097 s (thaw 90.09 s) returned
+# cv:0:1's list without the entry m251 committed at t=85.4 s while camus1 was frozen (fractured + stale read); f4
+# camus3 at t=270.106 s (thaw 270.08 s) still resolved rn_0_0, which m1356 had renamed (its pointer row said rn_0_1);
+# f5 camus2 at t=180.103 s (thaw 180.10 s) resolved sw_0 to m744's table, replaced by m755 at t=179.86 s. Reads of
+# the same kind are in r1, t17d and t17w5 (filed as CamusDB feature 3d5ccabd).
+name: ddl-pause-lease
+cluster:
+  name: ddl-pause-lease
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl2"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 330s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  scan_probe_interval: 5s
+ddl:
+  migrators: 9
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  statement_timeout_seconds: 90
+  probe_timeout_seconds: 90
+  chain_lanes: 1
+  templates:
+    chain_view: 30
+    chain_cols: 15
+    swap: 15
+    rename: 10
+    create_fill: 10
+    drop_rollback: 10
+    shared_constraint: 5
+    objects: 5
+  require:
+    commits_per_template: 3
+    in_window_observations: 20
+nemesis:
+  seed: 1
+  events:
+    - { at: 50s,  fault: pause, target: camus1, duration: 40s }
+    - { at: 140s, fault: pause, target: camus2, duration: 40s }
+    - { at: 230s, fault: pause, target: camus3, duration: 40s }
+checks:
+  max_recovery_seconds: 90
+  grade_recovery: false
+teardown: true
