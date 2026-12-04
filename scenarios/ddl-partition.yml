@@ -4,8 +4,8 @@
 # appear. When the partition heals, the cut-off node must catch up before it serves a stale schema: a read on it after a
 # COMMIT answered elsewhere must show the change. The longest commit stall is reported; it measures the cost, not a bug.
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
-# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the uncommitted transactional DDL fixes, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1). 301 migrations (201 committed), bank reconciled. The schema log stopped
@@ -30,17 +30,17 @@
 # from t=204 s to the end of the run, though its partition ended at t=80 s. Each such holder kept the DDL lock 30-49 s,
 # so the migrations queued behind it timed out (CADB0504) and too few committed: VACUOUS in f2, f3 and f5
 # (drop_rollback or shared_constraint under 3 commits). Also: f2 the bank's total outage in camus2's partition; f4 one
-# shared_index probe that counted 9,998 entries for 10,000 rows (see ddl-kill f2-f5; CamusDB feature 43454738).
-# RUNS g1-g5 (2026-12-03, image ddl3; g2 and g4 PASS, g1, g3 and g5 FAIL). The fix of CamusDB task 19 holds: no COMMIT
+# shared_index probe that counted 9,998 entries for 10,000 rows (see ddl-kill f2-f5).
+# RUNS g1-g5 (2026-12-03, image ddl3; g2 and g4 PASS, g1, g3 and g5 FAIL). The gate fix holds: no COMMIT
 # was refused at the acknowledgement gate (f1-f5: 23), 785-1,300 migrations each (f1-f5: 129-454), longest stall
-# 44-63 s (f1-f5: 68-140 s). What remains is task 13's limit on the tables themselves: a commit left without an outcome
+# 44-63 s (f1-f5: 68-140 s). What remains is a known limit on the tables themselves: a commit left without an outcome
 # closes its table to schema changes until its session ends. g1: two writer INSERTs into ddl_cw ended CADB0509 as the
 # first partition began (t=50.1 s), and shared_constraint was refused CADB0099 from t=95 to t=318 s ("Table 'ddl_cw'
 # ... cannot be read for notnull ... yet: a commit that wrote it before the element existed was left without an
 # outcome ... its client sends COMMIT or ROLLBACK again, or its session ends"), 2 commits of 52: VACUOUS. g2, g3: 3 of
 # 72. shared_index was refused the same way 191 times on workload_accounts over the five runs. An autocommit INSERT
 # has no COMMIT to send again, so only its session's end clears it. g3 (10,001 entries) and g5 (10,002): the index
-# count of feature 43454738, each within a second of a Raft leader election.
+# count reading of ddl-kill g1 and g2, each within a second of a Raft leader election.
 name: ddl-partition
 cluster:
   name: ddl-partition

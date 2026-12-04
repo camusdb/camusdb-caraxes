@@ -20,7 +20,7 @@ namespace Caraxes.Core.Nemesis;
 /// none shows up it freezes nothing and the injection fails, so no fault window opens. The heal thaws the node it froze.
 /// Each freeze and thaw goes to the DDL history as a note. The case it makes: the lease lapses, another node's migration
 /// takes the lock while the frozen transaction's staged constraint is still in the shared schema, and the frozen
-/// transaction's COMMIT is refused after the thaw (vorpal 1ea127ee).
+/// transaction's COMMIT is refused after the thaw.
 /// </summary>
 public sealed class PauseDdlStagerFault : IFault, ITargetChoosingFault
 {
