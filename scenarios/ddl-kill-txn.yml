@@ -5,8 +5,8 @@
 # the migrations must go through again, and a killed transaction must never commit. max_stall_seconds bounds the longest
 # time without a commit, which an abandoned transaction would otherwise stretch to the end of the run.
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
-# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the uncommitted transactional DDL fixes, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1): 18 of 18 kills, none of a transaction that then committed; the stall it

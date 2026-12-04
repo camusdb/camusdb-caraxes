@@ -16,8 +16,8 @@
 # staged constraint refusing exactly the rows it must; every node showing the last committed version of every slot at
 # the end, with the DDL lock free and schema changes accepted. A fault-free failure is the most useful outcome.
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
-# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e. Run with --skip-build, since the scenario
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the uncommitted transactional DDL fixes, runs before f1 used ddl1 = cfccd58e. Run with --skip-build, since the scenario
 # names its image (a build retags it from the current ~/camusdb tree).
 #
 # RUN p1 (2026-12-01, FAIL, image ddl1, no faults). 1,213 migrations (931 committed), 118,251 observations (1,629 inside
@@ -30,13 +30,13 @@
 #      or with its column d NULL in every row, or MIN(gen) 162 and MAX(gen) NULL in one statement. chain_view (176):
 #      the rows table counts the migration's row while the view still returns the list before it. TableOpener waits
 #      for the pending change set and resolves the table again (TableOpener.cs:91), but the statement's snapshot and
-#      the views it bound were fixed before the wait; that is where to look. (vorpal d2c31c6d)
+#      the views it bound were fixed before the wait; that is where to look.
 #   2. The schema-pin check of the first schema statement let 8 chain_cols migrations commit on a read that no longer
 #      held: e.g. m19 read cc_0_0's columns at t=26.8 s, its ADD COLUMN waited for the DDL lock until t=47.1 s while
 #      m40 and m41 each added a column and committed, and m19 committed on its stale read (shakedown run). No CADB0502
-#      in the whole run. (vorpal f0f4feb7)
+#      in the whole run.
 #   3. The DDL lock is not first come, first served: the longest first-schema-statement wait was 28.8 s, and 88 waits
-#      saw a later transaction take the lock and commit first. (vorpal 2547092a)
+#      saw a later transaction take the lock and commit first.
 # Also reported, not graded: 2 reads in which camus1 returned a shorter chain_view list than camus2 had returned just
 # before (view bodies are not fenced).
 # RUN f1 (2026-12-02, PASS, image ddl2, no faults). 862 migrations (654 committed), 137,014 observations (1,799 inside

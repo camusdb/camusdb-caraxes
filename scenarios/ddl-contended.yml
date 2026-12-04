@@ -5,18 +5,18 @@
 # first schema statement too; schema pins cover tables, not views, so a lost update there is reported as the 'view-pin'
 # finding (the PostgreSQL rule would serialize it) and fails the run only with fail_on: [view-pin].
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
-# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the uncommitted transactional DDL fixes, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1, no faults). 1,544 migrations (1,229 committed), 3,943 observations inside a
 # COMMIT window, 16 migrations refused CADB0502. Findings:
 #   1. 30 chain_cols migrations committed on a read that no longer held (non-serial-schema); each had waited at its
 #      first schema statement, whose pin check refused none. The 9 refused CADB0502 were all refused at COMMIT, by the
-#      base-version check. (vorpal f0f4feb7)
+#      base-version check.
 #   2. chain_view_unlocked: a view read before the first schema statement is not pinned, and with twelve migrators the
 #      view's list loses committed entries (17,652 view-pin findings, e.g. m55 committed and is missing from the final
-#      chain). Under the PostgreSQL rule the reader's lock on the view would have serialized them. (vorpal a0f3f281)
+#      chain). Under the PostgreSQL rule the reader's lock on the view would have serialized them.
 #   3. The DDL lock: 233 first schema statements saw a later transaction take the lock and commit first; the longest
 #      wait was 29.4 s.
 #   4. As in ddl-preflight p1: 498 fractured reads in COMMIT windows outside the unlocked chains.
