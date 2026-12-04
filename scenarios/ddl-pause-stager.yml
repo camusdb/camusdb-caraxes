@@ -1,5 +1,5 @@
 # TRANSACTIONAL DDL: A NODE FREEZES WHILE ITS TRANSACTION HOLDS A STAGED NOT NULL. The targeted form of ddl-pause-lease's
-# r1 failure (vorpal 1ea127ee), which a timed freeze hits only by chance. shared_constraint runs NOT NULL only
+# r1 failure, which a timed freeze hits only by chance. shared_constraint runs NOT NULL only
 # (constraint_kinds: [nn]) and holds its transaction open 1.5 s after the staged SET NOT NULL answered
 # (stage_hold_ms). Five times the pause-ddl-stager fault waits for a migration in that window and freezes its node for
 # 40 s, longer than the 30 s lease of the DDL lock; the event's target names no node. The lease lapses, a migration on
@@ -12,8 +12,8 @@
 # transaction that lost the DDL lock"). The r1 failure was NULL rows accepted under a committed SET NOT NULL, after the
 # next transaction's SET NOT NULL committed over the frozen one's leftover and the late cleanup took it away.
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs s1-s3 used ddl2 = 6934e2d6 plus
-# the working tree of tasks 13-18. Run with --skip-build.
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs s1-s3 used ddl2 = 6934e2d6 plus
+# the uncommitted transactional DDL fixes. Run with --skip-build.
 #
 # RUNS s1-s3 (2026-12-02, image ddl2; s2 PASS, s1 and s3 FAIL). 13 freezes caught a migration with a staged SET NOT
 # NULL (s1 3 of 5: its last two found none within 30 s; s2 5; s3 5). In each, another transaction took the lock 29-30 s
@@ -22,7 +22,7 @@
 # Twice a second SET NOT NULL committed during the freeze (s1 m94 while m85 was frozen; s2 m53 and m54 while m44 was),
 # r1's interleaving. No constraint-window violation in 45,565 constraint writes. FAIL on reads that the thawed node
 # answered from its schema of before the freeze, 7-56 ms after the thaw (s1 3 on camus2 after its thaw at t=80.20 s;
-# s3 6 on camus3 after its thaw at t=260.09 s), as in ddl-pause-lease f3-f5 (CamusDB feature 3d5ccabd), and on a false node-health failure: the fault's freeze was recorded under the
+# s3 6 on camus3 after its thaw at t=260.09 s), as in ddl-pause-lease f3-f5, and on a false node-health failure: the fault's freeze was recorded under the
 # event's target (camus1), so camus2's freeze read as a node that stopped on its own. The timeline now names the node
 # the fault froze, and an event that finds no migration fails its injection instead of opening a fault window.
 #
@@ -31,7 +31,7 @@
 # second SET NOT NULL committed during the freeze (g1 over m210, g2 over m86). No constraint-window violation in 62,387
 # constraint writes. After a writer INSERT ended CADB0509 at t=220 s, ddl_cw stayed closed to schema changes for the
 # rest of the run: g2 454 COMMITs refused at the acknowledgement gate (CADB0504), g3 200 statements refused CADB0099
-# (task 13's remaining limit).
+# (a known CamusDB limit).
 name: ddl-pause-stager
 cluster:
   name: ddl-pause-stager

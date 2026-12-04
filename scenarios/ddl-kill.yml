@@ -5,8 +5,8 @@
 # between the pending entry and the KV commit leaves its change set to the resolver (the 'Resolved change set ... left
 # pending' log line); the run reports those lines, and requires at least one COMMIT without an answer.
 #
-# Image ddl3 = CamusDB 2eb07914 (tasks 13-19 and the schema lease committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
-# plus the working tree of tasks 13-18, runs before f1 used ddl1 = cfccd58e.
+# Image ddl3 = CamusDB 2eb07914 (the DDL fixes and the schema lease, committed); runs f1-f5 and s1-s3 used ddl2 = 6934e2d6
+# plus the uncommitted transactional DDL fixes, runs before f1 used ddl1 = cfccd58e.
 # Run with --skip-build.
 #
 # RUN r1 (2026-12-01, FAIL, image ddl1). A change set stayed pending for good after the kills, and with it the bank's
@@ -20,7 +20,7 @@
 # change set of database caraxes failed; retrying ... Timed out waiting for live schema apply acknowledgements before
 # proposing schema change 'AbortChangeSet' ... from version 488" every 30 s for at least 18 minutes, with no
 # "Resolved change set" line anywhere: no node acknowledged version 488, far past the KahunaSessionLifetime bound (330 s)
-# the spec gives an acknowledgement's wait for the commits in flight (vorpal e2142518). The run also showed the fractured reads of
+# the spec gives an acknowledgement's wait for the commits in flight. The run also showed the fractured reads of
 # ddl-preflight p1 (63) and the chain_cols pin finding (2). Its 1,005 sx:1 stale reads were the template's: m263's CREATE
 # INDEX IF NOT EXISTS sx_1 committed over an index that two creates killed with camus1 at t=195 s had left WriteOnly,
 # which no resume had removed 20 s later; the template now uses a plain CREATE INDEX.
@@ -43,15 +43,15 @@
 # ended a change set left pending in f3, f4 and f5. No fractured or stale read of a migration. FAIL on: (1) shared_index
 # probes that counted 9,998-10,008 entries of a Public index (sx_0, sx_1) for 10,000 rows in one statement, on every
 # node at once for 0.3-1.5 s (f2 5, f3 1, f5 10; t13a 6; none in any run on ddl1, same Kahuna 1.19.3+2de8a5f): a reader
-# sees part of the bank's transfers through the index (CamusDB feature 43454738); (2) the bank's total outage in a kill window (f3,
+# sees part of the bank's transfers through the index; (2) the bank's total outage in a kill window (f3,
 # f4 twice), as in r2. The manifests of f2-f5 name CamusDB c327ae5a: the tree moved during the runs; the image stayed
 # ddl2 (bafdaa79) and CamusDB.Workload did not change.
 # RUNS g1-g5 (2026-12-03, image ddl3; g3-g5 PASS, g1 and g2 FAIL). 422-681 migrations each (278-483 committed), the end
 # state converged and schema changes accepted after each run, no COMMIT refused at the acknowledgement gate, no bank
-# outage. FAIL on the shared_index probe of CamusDB feature 43454738 (g1: 10,003 and 10,006 entries for 10,000 rows;
+# outage. FAIL on the shared_index probe's index count (g1: 10,003 and 10,006 entries for 10,000 rows;
 # g2: 9,999), each within a second of a Raft leader election, with bank transfers refused LostStagedIntent in that
 # second. Not graded: 33 CREATE INDEX refused CADB0099 "Table 'workload_accounts' ... cannot be read for index 'sx_k'
-# yet: a commit that wrote it before the element existed was left without an outcome" (task 13's remaining limit).
+# yet: a commit that wrote it before the element existed was left without an outcome" (a known CamusDB limit).
 name: ddl-kill
 cluster:
   name: ddl-kill
