@@ -16,9 +16,10 @@
 # is kept from bank-split; it heals at 50 s, before the kill, so camus3 answers the split ask at 76 s and
 # camus2 is a healthy voter for the elections that follow the kill.
 #
-# Verdict: SUM(balance) conserved, every row at its acknowledged version, 0 "Stale-base veto arrived late",
-# 0 "Bundled commit ... is not held by transaction" in the node logs, and the forced split committed (the
-# verdict fails a run whose scheduled split did not). require_split guards the cascade as in bank-split.
+# Verdict: SUM(balance) conserved, every row at its acknowledged version, no "Stale-base veto arrived late"
+# that two nodes report and no "Bundled commit ... is not held by transaction" that one node alone reports
+# (the stale-base commit check, which reads the node logs of every scenario), and the forced split committed
+# (the verdict fails a run whose scheduled split did not). require_split guards the cascade as in bank-split.
 name: bank-split-kill-window
 cluster:
   name: bank-split-kill-window

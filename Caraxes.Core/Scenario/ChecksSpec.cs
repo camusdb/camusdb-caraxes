@@ -79,6 +79,17 @@ public sealed class ChecksSpec
     public bool RequireNoDivergentApply { get; set; } = true;
 
     /// <summary>
+    /// Fail the run when the node logs show a commit that used a stale base: a late stale-base veto that two or more
+    /// nodes report for one transaction and key (an acknowledged write is lost), or a one-phase commit that exactly one
+    /// node rejected at its apply (that node left the state of its peers). See <c>StaleBaseCommitCheck</c>.
+    ///
+    /// <para>Default true, for every workload, like <see cref="RequireNoDivergentApply"/>. A late veto that one node
+    /// reports alone is not graded: a node that replays its backlog after a restart reports it for commits its peers
+    /// took in order. The check depends on captured node logs and says so when there are none.</para>
+    /// </summary>
+    public bool RequireNoStaleBaseCommit { get; set; } = true;
+
+    /// <summary>
     /// Fail the run when the load generator's own resource check flagged it — CPU-bound, pausing for
     /// GC, backed up in its thread pool, or pinned at its in-flight cap.
     ///

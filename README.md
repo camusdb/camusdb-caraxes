@@ -274,6 +274,32 @@ The check needs the node logs (`capture_node_logs`, on by default). Without them
 not run; it does not pass silently. It was first seen in an Elle run under a pause fault, where the history held
 an acknowledged append that no later read contained.
 
+### Stale-base commit check (every scenario)
+
+Kahuna reports a commit that used a stale base with two lines, and Caraxes grades each one by whether the nodes
+agree on it:
+
+- `Stale-base veto arrived late for transaction … an acknowledged stale-base commit`: a replica found that a
+  recorded commit was validated against a revision below its own committed head. When two or more nodes report
+  the same transaction and key, the commit's coordinator read a stale row and the write between the two revisions
+  is lost; the run fails. A late veto that one node reports alone is listed and not graded: a node that replays
+  its backlog after a restart reports it for commits its peers took in order, and no write is lost.
+- `Bundled commit of transaction … rejected at apply on partition P: bundled prepare for key … is not held by
+  transaction …`: a node refused a one-phase commit at its apply. Every replica reaches that verdict together, so
+  a rejection that exactly one node reports is that node not applying a commit its peers applied; the run fails.
+  A rejection that more than one node reports is listed and not graded.
+
+```yaml
+checks:
+  require_no_stale_base_commit: true  # default; false only for a run that reproduces the defect on purpose
+```
+
+The matched lines go to `run/stale-base-commits.txt`, and the check needs the node logs like the divergent-apply
+check. Both lines were first seen together in the nightly `bank-split-kill-window` run of 2026-11-22: the restarted
+node rejected 17 bundles its peers had committed, led the split's destination partition, and the two other nodes
+reported three late vetoes for the three rows the reconciliation found one write short. The passing `append-split`
+run of 2026-11-23 holds 115 late vetoes, all on its restarted node.
+
 ### Backups under load (`backup` fault and `backup_verify`)
 
 `cluster.backups: true` turns CamusDB's backup and point-in-time-recovery API on for every node: a host bind

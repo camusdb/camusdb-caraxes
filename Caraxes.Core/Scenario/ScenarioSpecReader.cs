@@ -56,7 +56,7 @@ public static class ScenarioSpecReader
     private static readonly HashSet<string> AllowedChecksKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "max_recovery_seconds", "require_recovery", "require_progress_under_fault", "require_node_health",
-        "require_no_divergent_apply", "grade_recovery",
+        "require_no_divergent_apply", "require_no_stale_base_commit", "grade_recovery",
         "min_recovered_throughput_fraction", "min_throughput_under_fault_fraction",
         "require_client_headroom", "require_cluster_facts", "require_quiet_host", "require_spread_leadership",
         "require_split", "require_replica_move", "min_committed_txns",

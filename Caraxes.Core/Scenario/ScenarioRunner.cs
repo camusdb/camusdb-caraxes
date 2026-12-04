@@ -734,6 +734,7 @@ public sealed class ScenarioRunner
         GradeDdl(outputDir, notes, ref passed);
         GradeSchemaVerify(outputDir, notes, ref passed);
         GradeDivergentApply(outputDir, notes, ref passed);
+        GradeStaleBaseCommits(outputDir, notes, ref passed);
         GradeSuspend(notes, ref passed);
         GradeHostLoad(notes, ref passed);
         GradePlacementStability(artifactsDir, notes);
@@ -792,6 +793,80 @@ public sealed class ScenarioRunner
             notes.Add($"divergent applies (not required by this scenario): {summary}");
         }
     }
+
+    /// <summary>
+    /// Fails the run when the captured node logs show a commit that used a stale base and that the nodes disagree on
+    /// (see <see cref="StaleBaseCommitCheck"/>), and writes every matched line to <c>stale-base-commits.txt</c>. Runs
+    /// for every workload. The alarms of one node alone are reported and not graded.
+    /// </summary>
+    private void GradeStaleBaseCommits(string outputDir, List<string> notes, ref bool passed)
+    {
+        StaleBaseCommitResult result = StaleBaseCommitCheck.Scan(outputDir);
+        if (!result.LogsFound)
+        {
+            notes.Add("stale-base commits: NOT CHECKED — no node logs were captured (capture_node_logs: false or capture failed)");
+            return;
+        }
+
+        int ungraded = result.LoneLateVetoes.Count + result.SharedBundleRejections.Count;
+
+        if (result.Graded == 0 && ungraded == 0)
+        {
+            notes.Add($"stale-base commits: none in {CountLogs(outputDir)} node log(s)");
+            return;
+        }
+
+        StaleBaseCommitCheck.WriteMatches(outputDir, Path.Combine(outputDir, "stale-base-commits.txt"));
+
+        if (result.Graded == 0)
+            notes.Add($"stale-base commits: none that the nodes disagree on in {CountLogs(outputDir)} node log(s) — see stale-base-commits.txt");
+
+        if (result.LoneLateVetoes.Count > 0)
+            notes.Add(
+                $"  not graded: {result.LoneLateVetoes.Count} late stale-base veto(es) that one node reports alone " +
+                $"({NodeCounts(result.LoneLateVetoes)}); a node that replays its backlog after a restart reports them for commits its peers took in order");
+
+        if (result.SharedBundleRejections.Count > 0)
+            notes.Add(
+                $"  not graded: {result.SharedBundleRejections.Count} bundled commit(s) rejected at apply as not held, each by more than one node " +
+                $"({NodeCounts(result.SharedBundleRejections)}); the nodes reached the same verdict");
+
+        if (result.Graded == 0)
+            return;
+
+        List<string> found = [];
+
+        if (result.AcknowledgedStaleCommits.Count > 0)
+            found.Add(
+                $"{result.AcknowledgedStaleCommits.Count} acknowledged stale-base commit(s) that two or more nodes report " +
+                $"({NodeCounts(result.AcknowledgedStaleCommits)}; first: key {result.AcknowledgedStaleCommits[0].Key}); a committed write was lost");
+
+        if (result.DivergentBundleRejections.Count > 0)
+            found.Add(
+                $"{result.DivergentBundleRejections.Count} bundled commit(s) that one node alone rejected at apply as not held " +
+                $"({NodeCounts(result.DivergentBundleRejections)}; first: key {result.DivergentBundleRejections[0].Key} on partition {result.DivergentBundleRejections[0].Partition}); " +
+                "that node did not apply a commit its peers applied");
+
+        string summary = string.Join("; ", found) + " — see stale-base-commits.txt";
+
+        if (scenario.Checks.RequireNoStaleBaseCommit)
+        {
+            notes.Add($"  CHECK FAILED: {summary}");
+            passed = false;
+        }
+        else
+        {
+            notes.Add($"stale-base commits (not required by this scenario): {summary}");
+        }
+    }
+
+    /// <summary>How many of <paramref name="alarms"/> each node reported, as <c>camus1=17</c>.</summary>
+    private static string NodeCounts(IReadOnlyList<StaleBaseAlarm> alarms) =>
+        string.Join(", ", alarms
+            .SelectMany(a => a.Nodes)
+            .GroupBy(n => n, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => $"{g.Key}={g.Count()}"));
 
     private static int CountLogs(string outputDir) =>
         Directory.Exists(outputDir) ? Directory.GetFiles(outputDir, "node-log-*.txt").Length : 0;
