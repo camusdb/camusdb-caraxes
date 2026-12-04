@@ -18,7 +18,7 @@ namespace Caraxes.Core.Ddl;
 /// </summary>
 public sealed class DdlSpec
 {
-    /// <summary>Every template the driver knows, in the order the README lists them.</summary>
+    /// <summary>Every template the driver knows, in the order docs/ddl.md lists them.</summary>
     public static readonly IReadOnlyList<string> TemplateNames =
     [
         "chain_view", "chain_cols", "chain_view_unlocked", "swap", "rename", "create_fill", "drop_rollback",

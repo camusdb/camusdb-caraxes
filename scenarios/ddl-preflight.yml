@@ -1,4 +1,4 @@
-# TRANSACTIONAL DDL UNDER CONCURRENCY, NO FAULTS. The ddl block (README: "Transactional DDL workload") runs beside bank
+# TRANSACTIONAL DDL UNDER CONCURRENCY, NO FAULTS. The ddl block (docs/ddl.md) runs beside bank
 # transfers on 10,000 rows: six migrators run schema changes in explicit transactions, two observers per node read what
 # every node shows while they commit, two writers write rows that staged constraints must refuse, and an autocommit
 # client takes the shared DDL lock path. The templates:
