@@ -75,6 +75,11 @@ public sealed class WorkloadRunner
     /// never executed, and their absence from the verdict was indistinguishable from them passing. A
     /// repeat publish is incremental and costs a few seconds; running an unknown, older correctness
     /// check costs the meaning of every run in between.</para>
+    ///
+    /// <para>The publish sets <c>RollForward=Major</c>. CamusDB.Workload targets net10.0, and a node
+    /// image built for .NET 11 carries only the .NET 11 runtime, where a net10.0 app without roll-forward
+    /// refuses to start. With Major it runs on .NET 10 when the image has it and on the next major
+    /// runtime only when it does not.</para>
     /// </summary>
     public async Task EnsurePublishedAsync(CancellationToken cancellationToken = default)
     {
@@ -87,7 +92,7 @@ public sealed class WorkloadRunner
         Console.WriteLine($"==> publishing CamusDB.Workload to {publishDir}");
         await ProcessRunner.RunCheckedAsync(
             "dotnet",
-            ["publish", project, "-c", "Release", "-o", publishDir, "--nologo", "-v", "quiet"],
+            ["publish", project, "-c", "Release", "-p:RollForward=Major", "-o", publishDir, "--nologo", "-v", "quiet"],
             streamOutput: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }
