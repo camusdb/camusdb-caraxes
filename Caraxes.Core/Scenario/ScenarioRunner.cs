@@ -1041,6 +1041,7 @@ public sealed class ScenarioRunner
             $"{result.ErrorObservations:N0} unread), {result.FinalObservations:N0} end-state read(s); {result.Writes:N0} constraint write(s) " +
             $"({result.WritesRefusedByConstraint:N0} refused by a constraint), {result.Autocommit:N0} autocommit statement(s), " +
             $"{result.Kills:N0} of {result.KillAttempts:N0} kill(s)" +
+            (result.KillMisses > 0 ? $" ({result.KillMisses:N0} KILL(s) came after their holder ended)" : "") +
             (result.KillToCommitMedianSeconds is double k50 ? $" (next commit after a kill: median {k50:0.00} s, max {result.KillToCommitMaxSeconds:0.00} s)" : "") +
             $", {result.BranchesCreated:N0} of {result.Branches:N0} branch(es), {result.Flips} setting flip(s), " +
             $"{result.ResolverLines} resolver line(s); longest commit stall {result.LongestStallSeconds?.ToString("0.0") ?? "?"} s, " +

@@ -1,0 +1,116 @@
+# TRANSACTIONAL DDL BESIDE INSERTS, UPDATES AND DELETES, UNDER MIXED FAULTS. The other ddl-* scenarios run the bank
+# workload beside the migrations: UPDATE transfers only, on workload_accounts, a table that no DDL changes except the
+# online index builds of shared_index (and three of the five fault soaks do not run shared_index). The migrations' own
+# INSERTs and UPDATEs go to tables that nothing else writes, and the writers only insert rows that a staged constraint
+# must refuse. Here the workload is TPC-C, which INSERTs (New-Order: orders, new_order, order_line; Payment: history),
+# UPDATEs (warehouse, district, customer, stock, orders, order_line) and DELETEs (Delivery: new_order) in one mix. It
+# also checks exact invariants: the consistency conditions C1-C12 and X1-X3, and the ledger bands L1-L3 against the
+# acknowledged commits.
+#
+# shared_index builds and drops its indexes on new_order (no_o_id). This is the only TPC-C table that gets both INSERTs
+# and DELETEs, so an index built inside a transaction meets new rows and removed rows during its backfill. The probe
+# counts the rows of new_order through the index and through the table in one statement: the two counts must agree
+# whenever the index is readable. A missing entry for an inserted row, or a leftover entry for a deleted row, is a
+# 'fractured-read' (partial). The other templates work on their own tables, as in the other ddl-* scenarios. Their
+# COMMITs publish schema changes on the same nodes, while TPC-C transactions run there.
+#
+# Faults, from the start of the workload. The migrators run from 20 s to 350 s. Each fault heals before the next one
+# starts:
+#   kill 12 s (as ddl-kill), kill-ddl-txn (as ddl-kill-txn), partition 30 s (as ddl-partition), and a 40 s pause (as
+#   ddl-pause-lease: longer than the lease of the DDL lock), spread over the three nodes. The run ends with 30 s
+#   without faults. No migration is abandoned (ddl-kill-txn abandons one in ten): an abandoned transaction holds the
+#   DDL lock until the next kill, and here the kills are about 70 s apart. A migration holds the lock for less than a
+#   second, so a KILL often reaches a holder that has already committed or ended. kill-ddl-txn then records a miss and
+#   kills the next holder, within kill_wait_seconds.
+#
+# Pass: the DDL history check (no violation, the coverage below), TPC-C (no broken condition, no ledger band broken, no
+# anomaly, a commit of each transaction type in the window), and the end state on every node. Recovery is reported but
+# not graded: tpcc-kill met every correctness check and failed only on throughput recovery after kills.
+#
+# Image ddl7 = a CamusDB build of 2026-12-09 (server 0.20.0, Kahuna.Core 1.20.4). Run with --skip-build: with image: and
+# camusdb_repo both set, a run without it rebuilds the image from ~/camusdb and moves the ddl7 tag to that build.
+#
+# RUN r1 (2026-12-10, FAIL only on the kill coverage of the first version of this file, image ddl7). DDL: 849
+# migrations (595 committed), 29 refused CADB0502, 0 COMMITs without an answer, 1,357 reads inside a COMMIT window, no
+# violation, no finding, end state converged; shared_index 109 of 163 committed, and 4,577 reads of a readable index
+# on new_order found exactly its rows. TPC-C: 14,183 commits (1,170 New-Orders per minute), 2 undecided, 0
+# anomalies, 0 violations in 105,637 consistency cases. The fault stopped at the first KILL then, and counted only an
+# ok answer as a kill: it reported 1 of 4, against require.kills: 2. Of the other three KILLs, one reached a holder
+# that had committed (CADB0501), and one a holder that was no longer open (CADB0566). The third answered CADB0568: it
+# fenced a shared_index migration during its CREATE INDEX, and that migration ended CADB0565. That is a kill, which
+# the fault now counts. Since then, the fault also goes on to the next holder after a CADB0501 or CADB0566. Longest
+# DDL commit stall 44.8 s.
+# RUN r2 (2026-12-10, PASS, image ddl7, with the retrying kill-ddl-txn). DDL: 764 migrations (540 committed), 21 refused
+# CADB0502, 0 COMMITs without an answer, 1,272 reads inside a COMMIT window, no violation, no finding; shared_index 99 of
+# 151 committed. 4 of 4 kills, two of them CADB0568 (fenced, rollback pending). The last kill came after 4 KILLs whose
+# holder had already committed (CADB0501). The next commit came a median 0.36 s after a kill, at most 0.41 s. TPC-C:
+# 13,164 commits, 6 undecided, 0 anomalies, 0 violations in 103,852 consistency cases. Longest DDL commit stall 50.1 s.
+name: ddl-dml-faults
+cluster:
+  name: ddl-dml-faults
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  camusdb:
+    transactional_ddl_enabled: true
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ddl7"
+workload:
+  kind: tpcc
+  tpcc_warehouses: 4
+  tpcc_scale: 0.1
+  database: caraxes
+  rows: 1000
+  mode: closed
+  workers: 4
+  connections: 4
+  duration: 330s
+  warmup: 20s
+  drain: 10s
+  read_percent: 0
+  write_percent: 100
+  expect_faults: true
+ddl:
+  migrators: 6
+  observers_per_node: 2
+  writers: 2
+  autocommit: 1
+  rollback_percent: 15
+  statement_timeout_seconds: 90
+  probe_timeout_seconds: 90
+  shared_table: new_order
+  shared_column: no_o_id
+  shared_index_slots: 2
+  templates:
+    chain_view: 20
+    chain_cols: 10
+    swap: 10
+    rename: 10
+    create_fill: 10
+    drop_rollback: 10
+    shared_index: 20
+    shared_constraint: 5
+    objects: 5
+  object_kinds: [seq, view]
+  require:
+    commits_per_template: 3
+    in_window_observations: 20
+    kills: 2
+nemesis:
+  seed: 1
+  events:
+    - { at: 45s,  fault: kill,         target: camus1, duration: 12s }
+    - { at: 75s,  fault: kill-ddl-txn, target: camus2, duration: 1s }
+    - { at: 90s,  fault: partition,    target: camus3, duration: 30s }
+    - { at: 145s, fault: kill-ddl-txn, target: camus1, duration: 1s }
+    - { at: 160s, fault: pause,        target: camus2, duration: 40s }
+    - { at: 225s, fault: kill,         target: camus3, duration: 12s }
+    - { at: 255s, fault: kill-ddl-txn, target: camus3, duration: 1s }
+    - { at: 270s, fault: partition,    target: camus1, duration: 30s }
+    - { at: 320s, fault: kill-ddl-txn, target: camus2, duration: 1s }
+checks:
+  max_recovery_seconds: 90
+  grade_recovery: false
+teardown: true

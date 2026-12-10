@@ -119,7 +119,7 @@ static int CheckDdl(CheckDdlOptions options)
                               (stats.Codes.Count > 0 ? $" ({string.Join(", ", stats.Codes.Select(c => $"{c.Key} {c.Value}"))})" : ""));
         Console.WriteLine($"  observations {result.Observations} ({result.FencedObservations} fenced, {result.InWindowObservations} in a COMMIT window), " +
                           $"final {result.FinalObservations}, branch {result.BranchObservations}, base moved {result.BaseMoved}, unknown commits {result.UnknownCommits}, " +
-                          $"kills {result.Kills}/{result.KillAttempts} (next commit after a kill: median {result.KillToCommitMedianSeconds} s, max {result.KillToCommitMaxSeconds} s), resolver lines {result.ResolverLines}, longest stall {result.LongestStallSeconds} s, " +
+                          $"kills {result.Kills}/{result.KillAttempts}{(result.KillMisses > 0 ? $" ({result.KillMisses} after their holder ended)" : "")} (next commit after a kill: median {result.KillToCommitMedianSeconds} s, max {result.KillToCommitMaxSeconds} s), resolver lines {result.ResolverLines}, longest stall {result.LongestStallSeconds} s, " +
                           $"longest lock wait {result.LongestLockWaitSeconds} s ({result.OvertakenLockWaits} overtaken)");
         foreach (IGrouping<string, Caraxes.Core.Ddl.DdlFinding> group in result.Violations.GroupBy(v => v.Class))
         {

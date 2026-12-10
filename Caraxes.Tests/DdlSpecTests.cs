@@ -189,6 +189,82 @@ public sealed class DdlSpecTests
         Assert.That(KillDdlTxnFault.PickHolder(show, "caraxes", "10.0.0.3")?.Id, Is.EqualTo("a-t1.1"));
         Assert.That(KillDdlTxnFault.PickHolder(Transactions(("a-t1.1", "10.0.0.2:7070", "caraxes", true)), "caraxes", "10.0.0.2")?.Id, Is.EqualTo("a-t1.1"));
         Assert.That(KillDdlTxnFault.PickHolder(show, "nothing", "10.0.0.2"), Is.Null);
+        Assert.That(KillDdlTxnFault.PickHolder(show, "caraxes", "10.0.0.2", new HashSet<string> { "b-t2.1" })?.Id, Is.EqualTo("a-t1.1"));
+        Assert.That(KillDdlTxnFault.PickHolder(show, "caraxes", "10.0.0.2", new HashSet<string> { "a-t1.1", "b-t2.1" }), Is.Null);
+    }
+
+    private static SqlAnswer Refused(string code) => new(false, code, $"refused {code}", 0, [], []);
+
+    private static readonly SqlAnswer Killed = new(true, "", "", 0, [], []);
+
+    /// <summary>Runs one kill-ddl-txn against scripted answers (no holder once the script runs out) and returns its
+    /// record and the statements it sent.</summary>
+    private static async Task<(DdlKillRecord Record, List<string> Sent)> KillAsync(TimeSpan wait, params SqlAnswer[] answers)
+    {
+        Queue<SqlAnswer> script = new(answers);
+        List<string> sent = [];
+        NemesisContext context = new(new Caraxes.Core.Cluster.HttpProbes());
+        KillDdlTxnFault fault = new(context, wait, (_, sql, _, _) =>
+        {
+            sent.Add(sql);
+            return Task.FromResult(script.Count > 0 ? script.Dequeue() : Transactions());
+        });
+
+        await fault.InjectAsync(new Caraxes.Core.Cluster.NodePlan { Name = "camus2", Ip = "10.0.0.2" }, null!, CancellationToken.None);
+        return (context.DdlKills.Single(), sent);
+    }
+
+    [TestCase("CADB0501")]
+    [TestCase("CADB0566")]
+    public async Task AKillThatCameAfterItsHolderEndedGoesOnToTheNextHolder(string code)
+    {
+        (DdlKillRecord record, List<string> sent) = await KillAsync(TimeSpan.FromSeconds(20),
+            Transactions(("a-t1.1", "10.0.0.3:7070", "caraxes", true)),
+            Refused(code),
+            Transactions(("a-t1.1", "10.0.0.3:7070", "caraxes", true), ("b-t2.1", "10.0.0.4:7070", "caraxes", true)),
+            Killed);
+
+        Assert.That(sent, Is.EqualTo(new[] { "SHOW CLUSTER TRANSACTIONS", "KILL TRANSACTION 'a-t1.1'", "SHOW CLUSTER TRANSACTIONS", "KILL TRANSACTION 'b-t2.1'" }));
+        Assert.That((record.Found, record.Killed, record.TxnId, record.HolderAddress, record.Code), Is.EqualTo((true, true, "b-t2.1", "10.0.0.4:7070", "")));
+        Assert.That(record.Missed.Select(m => (m.TxnId, m.Code)), Is.EqualTo(new[] { ("a-t1.1", code) }));
+        Assert.That(record.Inv, Is.GreaterThanOrEqualTo(record.Missed[0].Ok));
+    }
+
+    [Test]
+    public async Task AKillWhoseRollbackIsPendingIsAKill()
+    {
+        (DdlKillRecord record, List<string> sent) = await KillAsync(TimeSpan.FromSeconds(20),
+            Transactions(("a-t1.1", "10.0.0.3:7070", "caraxes", true)),
+            Refused("CADB0568"));
+
+        Assert.That(sent, Has.Count.EqualTo(2));
+        Assert.That((record.Found, record.Killed, record.TxnId, record.Code), Is.EqualTo((true, true, "a-t1.1", "CADB0568")));
+        Assert.That(record.Missed, Is.Empty);
+    }
+
+    [Test]
+    public async Task AnyOtherRefusalEndsTheFault()
+    {
+        (DdlKillRecord record, List<string> sent) = await KillAsync(TimeSpan.FromSeconds(20),
+            Transactions(("a-t1.1", "10.0.0.3:7070", "caraxes", true)),
+            Refused("CADB0567"));
+
+        Assert.That(sent, Has.Count.EqualTo(2));
+        Assert.That((record.Found, record.Killed, record.TxnId, record.Code), Is.EqualTo((true, false, "a-t1.1", "CADB0567")));
+        Assert.That(record.Missed, Is.Empty);
+    }
+
+    [Test]
+    public async Task HoldersThatAllEndBeforeTheirKillKillNothing()
+    {
+        (DdlKillRecord record, List<string> sent) = await KillAsync(TimeSpan.FromMilliseconds(600),
+            Transactions(("a-t1.1", "10.0.0.3:7070", "caraxes", true)),
+            Refused("CADB0566"));
+
+        Assert.That(sent.Count(s => s.StartsWith("KILL", StringComparison.Ordinal)), Is.EqualTo(1));
+        Assert.That((record.Found, record.Killed, record.TxnId), Is.EqualTo((false, false, "")));
+        Assert.That(record.Missed.Select(m => m.TxnId), Is.EqualTo(new[] { "a-t1.1" }));
+        Assert.That(record.Detail, Does.Contain("ended before its KILL"));
     }
 
     [TestCase("KILL TRANSACTION 'x'", "/execute-sql-ddl")]

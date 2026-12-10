@@ -424,6 +424,23 @@ public sealed class DdlCheckerTests
     }
 
     [Test]
+    public void AKillCountsOnceWhateverItMissedFirst()
+    {
+        DdlTxnRecord txn = Committed(5, 100, 150, W("sw:0", true, 5));
+        DdlKillRecord kill = new()
+        {
+            TxnId = "41730ab892-t6.1", FromNode = "camus2", Found = true, Killed = true, Inv = 160, Ok = 165,
+            Missed = [new DdlKillMiss { TxnId = "41730ab892-t5.1", Code = "CADB0501", Inv = 140, Ok = 152 }],
+        };
+
+        DdlCheckResult result = Check(Spec("swap"), [txn, kill, .. Finals("sw:0", "present", 5)]);
+
+        // The committed transaction is the missed holder, not the killed one: no violation.
+        Assert.That(result.Violations, Is.Empty);
+        Assert.That((result.KillAttempts, result.Kills, result.KillMisses), Is.EqualTo((1, 1, 1)));
+    }
+
+    [Test]
     public void ARunBelowItsCoverageIsVacuous()
     {
         DdlSpec spec = Spec("swap");
@@ -458,7 +475,7 @@ public sealed class DdlCheckerTests
                 history.Add(new DdlHeaderRecord { Database = "caraxes", Nodes = ["camus1"] });
                 history.Add(Append("cv:0:0", 1, 100, 150, 7, 8));
                 history.Add(List("cv:0:0", 1, 2, 2, 7, 8));
-                history.Add(new DdlKillRecord { TxnId = "x-t1.2", Killed = true });
+                history.Add(new DdlKillRecord { TxnId = "x-t1.2", Killed = true, Missed = [new DdlKillMiss { TxnId = "x-t1.1", Code = "CADB0501" }] });
                 history.Add(new DdlEndRecord { Failures = ["f"] });
             }
 
@@ -467,6 +484,7 @@ public sealed class DdlCheckerTests
                 Is.EqualTo(new[] { nameof(DdlHeaderRecord), nameof(DdlTxnRecord), nameof(DdlObservation), nameof(DdlKillRecord), nameof(DdlEndRecord) }));
             Assert.That(((DdlTxnRecord)read[1]).ChainRead, Is.EqualTo(new long[] { 7, 8 }));
             Assert.That(((DdlObservation)read[2]).List, Is.EqualTo(new long[] { 7, 8 }));
+            Assert.That(((DdlKillRecord)read[3]).Missed.Select(m => (m.TxnId, m.Code)), Is.EqualTo(new[] { ("x-t1.1", "CADB0501") }));
         }
         finally
         {

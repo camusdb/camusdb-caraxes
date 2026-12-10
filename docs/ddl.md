@@ -56,7 +56,7 @@ Retries:
 | `rename` | Renames `a` to `mid` to `b`, with its column and a pointer row. | The middle name, a name with the column of another name, or a pointer that does not agree. |
 | `create_fill` | Creates a table, its rows, an index, a filled column, and a CHECK. A later migration drops it. | A table without all of its parts. |
 | `drop_rollback` | Drops a table (after an update of its rows), an index, or a column, and rolls back. Or drops and creates it again with the same contents, and commits. | A missing row, index entry, or column. |
-| `shared_index` | Runs `CREATE INDEX` on `shared_table` (an online build) and commits or rolls back. Or drops the index. | The index readable before COMMIT, an index with a missing entry, or the index after ROLLBACK. |
+| `shared_index` | Runs `CREATE INDEX` on `shared_table` (default `workload_accounts`) over `shared_column` (default `balance`, a NOT NULL `INT64`), as an online build, and commits or rolls back. Or drops the index. | The index readable before COMMIT, an index with a missing or extra entry, or the index after ROLLBACK. |
 | `shared_constraint` | Stages a CHECK, NOT NULL, or FOREIGN KEY on the table of the writers. Or drops it. | A row accepted while the constraint was active, or refused while it was not. |
 | `objects` | Creates, replaces, and drops sequences, views, inline functions, and triggers (`object_kinds`). | A version that never committed, or that a later version replaced. |
 
@@ -129,13 +129,13 @@ A run below one of these numbers fails as VACUOUS:
 | `in_window_observations` | Reads made while a migration of their slot committed. |
 | `unknown_commits` | COMMITs with no answer. |
 | `resolver_lines` | Node log lines in which the resolver ends a change set that its transaction left pending. |
-| `kills` | Transactions killed while they held the lock. |
+| `kills` | Transactions killed while they held the lock (an ok answer or `CADB0568`). The verdict also reports the KILLs that came after their holder ended. |
 
 ## Faults
 
 | Fault | What it does |
 |---|---|
-| `kill-ddl-txn` | Finds a transaction that holds the DDL lock of the workload database, preferably on another node. It sends `KILL TRANSACTION` from its target. It waits up to `kill_wait_seconds` (default 20) for such a transaction. |
+| `kill-ddl-txn` | Finds a transaction that holds the DDL lock of the workload database, preferably on another node. It sends `KILL TRANSACTION` from its target. It waits up to `kill_wait_seconds` (default 20) for such a transaction. If the holder ended before the KILL reached it (`CADB0501`: it committed, or a finalize owned it; `CADB0566`: it is no longer open), the fault records a miss and kills the next holder, within the same `kill_wait_seconds`. `CADB0568` counts as a kill: the KILL fenced the transaction, and only its rollback had not ended yet. |
 | `pause-ddl-stager` | Freezes (SIGSTOP) the node of a migration that staged a constraint on a shared table and did not send COMMIT yet. It waits up to `kill_wait_seconds` (default 20) for such a migration, and freezes nothing if none appears. Its target names no node. The heal unfreezes the node. |
 
 Settings for `shared_constraint`:
@@ -161,3 +161,5 @@ Examples:
 - `ddl-pause-lease.yml`: pauses longer than the lease of the DDL lock.
 - `ddl-objects-flip-branch.yml`: objects, setting flips, and branches.
 - `ddl-pause-stager.yml`: freezes during a staged NOT NULL.
+- `ddl-dml-faults.yml`: TPC-C (INSERT, UPDATE, and DELETE) instead of bank, `shared_index` on `new_order`, and kills,
+  partitions, a pause, and `kill-ddl-txn` in one run.
