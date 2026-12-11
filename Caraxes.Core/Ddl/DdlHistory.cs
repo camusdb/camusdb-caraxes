@@ -250,7 +250,8 @@ public sealed class DdlAutoRecord : DdlRecord
     public string Detail { get; set; } = "";
 }
 
-/// <summary>One <c>kill-ddl-txn</c> fault: the holder of the DDL lock it found, and the answer to its KILL.</summary>
+/// <summary>One <c>kill-ddl-txn</c> fault: the holder of the DDL lock it found, and the answer to its KILL. The fields
+/// describe its last KILL; the holders that ended before an earlier KILL reached them are in <see cref="Missed"/>.</summary>
 public sealed class DdlKillRecord : DdlRecord
 {
     public string FromNode { get; set; } = "";
@@ -266,7 +267,28 @@ public sealed class DdlKillRecord : DdlRecord
 
     public bool Found { get; set; }
 
+    /// <summary>The KILL fenced the transaction: it answered ok, or <c>CADB0568</c> (fenced, rollback still pending; then
+    /// <see cref="Code"/> holds it).</summary>
     public bool Killed { get; set; }
+
+    public string Code { get; set; } = "";
+
+    public string Detail { get; set; } = "";
+
+    public List<DdlKillMiss> Missed { get; set; } = [];
+}
+
+/// <summary>A KILL of a <c>kill-ddl-txn</c> fault that came after its holder ended: committed or finalized
+/// (<c>CADB0501</c>), or no longer open (<c>CADB0566</c>).</summary>
+public sealed class DdlKillMiss
+{
+    public string TxnId { get; set; } = "";
+
+    public string HolderAddress { get; set; } = "";
+
+    public double Inv { get; set; }
+
+    public double Ok { get; set; }
 
     public string Code { get; set; } = "";
 

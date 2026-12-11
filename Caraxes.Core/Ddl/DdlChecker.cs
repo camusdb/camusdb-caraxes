@@ -75,6 +75,10 @@ public sealed class DdlCheckResult
 
     public int Kills { get; set; }
 
+    /// <summary>KILLs that came after their holder ended (committed, finalized or gone); the fault then went on to the
+    /// next holder.</summary>
+    public int KillMisses { get; set; }
+
     public int Writes { get; set; }
 
     public int WritesRefusedByConstraint { get; set; }
@@ -800,6 +804,7 @@ public static class DdlChecker
     {
         result.KillAttempts = kills.Count;
         result.Kills = kills.Count(k => k.Killed);
+        result.KillMisses = kills.Sum(k => k.Missed.Count);
 
         List<double> commits = txns.Where(t => t.Committed && t.EndOk is not null).Select(t => t.EndOk!.Value).OrderBy(v => v).ToList();
         List<double> gaps = kills.Where(k => k.Killed && k.Ok is not null)
