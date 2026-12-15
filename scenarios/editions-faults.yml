@@ -1,0 +1,87 @@
+# SCHEMA EDITIONS UNDER LOAD WHILE NODES DIE, FREEZE AND LOSE THEIR PEERS. The migrations and clients of
+# editions-preflight, with one fault every 40 s or so. Most of them are edition-phase faults: each waits for a migration
+# to reach a phase and then hits the node that runs the statement (victim: runner) or another node (victim: other), so
+# kills land inside a column fill, inside the COMMIT of the block, and between the steps of a completion and a rollback.
+# After each fault the operator does what docs/schema-editions.md tells it: it runs the same statement again.
+#
+# What must hold: every acknowledged write is in the history of its row, in both editions; no read gives a row of the
+# wrong edition, an old version or half a fill; a COMMIT without an answer is whole or absent; a completion or a rollback
+# that a fault stopped ends when it is run again; after the run every node has the same single edition, with no hidden name
+# left, and takes one more completion and one more rollback.
+#
+# Outcomes on CamusDB c7c1effa (Kahuna.Core 1.20.5, Kommander 1.16.4):
+#  f1, 2026-12-15: FAIL. 50 blocks committed, 35 completions, 15 rollbacks, 4 endings resumed, 2 COMMITs without an answer,
+#  14 of 15 phase faults inside their phase, 64,877 writes, 22.9 million rows checked, no write lost, the end state right on
+#  3 nodes. One wrong-edition violation: a name miss in a statement of the previous edition makes the node reload its
+#  schema into the cached view of that edition. 5,562 bundled commits that one restarted node alone rejected in its
+#  replay: a Kahuna defect that soaks without editions show too.
+#
+# Outcomes on CamusDB 4e2690a8 with the edition fixes (Kahuna.Core 1.21.0, Kommander 1.16.7):
+#  f8, 2026-12-15: PASS. 59 blocks committed, 38 completions, 21 rollbacks, 4 endings resumed, 2 COMMITs without an answer,
+#  12 of 13 phase faults inside their phase, 62,905 writes, 24.4 million rows checked, no violation and no ungraded
+#  finding. 59 blocks refused, each while a node was down or cut off, or in the cleanup after it. Longest COMMIT 27.8 s,
+#  longest write stall 17.4 s.
+#
+# Run with --skip-build.
+name: editions-faults
+cluster:
+  name: editions-faults
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  memory_limit_mb: 4096
+  camusdb:
+    transactional_ddl_enabled: true
+    edition_min_deadline_ms: 1000
+    edition_recent_use_ms: 3000
+    edition_deadline_check_interval_ms: 1000
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ed6"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 720s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+editions:
+  lanes: 2
+  rows: 4000
+  require:
+    completed: 12
+    rolled_back: 6
+    phase_hits: 6
+    resumed: 2
+    unknown_commits: 1
+nemesis:
+  seed: 1
+  events:
+    - { at: 40s,  fault: edition-phase, phase: fill,     action: kill,      victim: runner, duration: 12s }
+    - { at: 80s,  fault: edition-phase, phase: commit,   action: kill,      victim: runner, duration: 12s }
+    - { at: 120s, fault: edition-phase, phase: complete, action: kill,      victim: runner, duration: 12s }
+    - { at: 160s, fault: edition-phase, phase: rollback, action: kill,      victim: runner, duration: 12s, kill_wait_seconds: 40 }
+    - { at: 215s, fault: edition-phase, phase: commit,   action: pause,     victim: runner, duration: 15s }
+    - { at: 260s, fault: edition-phase, phase: complete, action: partition, victim: runner, duration: 15s }
+    - { at: 305s, fault: edition-phase, phase: fill,     action: kill,      victim: other,  duration: 12s }
+    - { at: 345s, fault: edition-phase, phase: commit,   action: kill,      victim: other,  duration: 12s }
+    - { at: 385s, fault: edition-phase, phase: active,   action: partition, victim: other,  duration: 20s }
+    - { at: 430s, fault: edition-phase, phase: complete, action: kill,      victim: other,  duration: 12s }
+    - { at: 470s, fault: edition-phase, phase: rollback, action: partition, victim: other,  duration: 15s, kill_wait_seconds: 40 }
+    - { at: 530s, fault: edition-phase, phase: fill,     action: pause,     victim: runner, duration: 12s }
+    - { at: 570s, fault: edition-phase, phase: commit,   action: partition, victim: runner, duration: 15s }
+    - { at: 615s, fault: kill, target: leader, duration: 12s }
+    - { at: 650s, fault: edition-phase, phase: commit,   action: kill,      victim: runner, duration: 12s }
+    - { at: 690s, fault: edition-phase, phase: rollback, action: kill,      victim: other,  duration: 12s, kill_wait_seconds: 30 }
+checks:
+  max_recovery_seconds: 60
+  grade_recovery: false
+  require_no_divergent_apply: true
+teardown: true

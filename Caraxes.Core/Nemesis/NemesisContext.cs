@@ -131,6 +131,9 @@ public sealed class NemesisContext
     /// staging statement), or null; the <c>pause-ddl-stager</c> fault freezes its node.</summary>
     public Func<(string Node, long Id, string Sql)?>? DdlStager { get; set; }
 
+    /// <summary>Where an <c>edition-phase</c> fault waits for a migration of the <c>editions:</c> block, or null without one.</summary>
+    public Caraxes.Core.Editions.EditionPhaseGate? EditionGate { get; set; }
+
     public ClusterOrchestrator? Orchestrator { get; }
 
     /// <summary>Bound on the restore that seeds a joiner; the node aborts a restore whose request is cut off.</summary>

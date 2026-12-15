@@ -51,7 +51,7 @@ public sealed class NemesisSpec
 public sealed class NemesisEvent
 {
     /// <summary>Fault kind: kill | stop | pause | partition | slow | loss | fill-disk | slow-disk | disk-corrupt | remove-node |
-    /// leader-transfer | clock-skew | backup | add-node | sql | migrate | split | kill-ddl-txn | pause-ddl-stager.</summary>
+    /// leader-transfer | clock-skew | backup | add-node | sql | migrate | split | kill-ddl-txn | pause-ddl-stager | edition-phase.</summary>
     public string Fault { get; set; } = "";
 
     /// <summary>Target: a node name (camusN) or <c>random</c>.</summary>
@@ -164,9 +164,20 @@ public sealed class NemesisEvent
     public bool Rollback { get; set; }
 
     /// <summary>How long the <c>kill-ddl-txn</c> fault looks for a transaction that holds the DDL lock, and the
-    /// <c>pause-ddl-stager</c> fault for a migration with a staged constraint, before it gives up. Default 20; refused
-    /// for every other kind.</summary>
+    /// <c>pause-ddl-stager</c> fault for a migration with a staged constraint, and the <c>edition-phase</c> fault for a
+    /// migration in its phase, before it gives up. Default 20; refused for every other kind.</summary>
     public int? KillWaitSeconds { get; set; }
+
+    /// <summary>The phase that the <c>edition-phase</c> fault waits for: <c>fill</c>, <c>commit</c>, <c>active</c>,
+    /// <c>complete</c> or <c>rollback</c>. Required for that fault, refused for every other kind.</summary>
+    public string? Phase { get; set; }
+
+    /// <summary>What the <c>edition-phase</c> fault does: <c>kill</c> (the default), <c>pause</c> or <c>partition</c>.</summary>
+    public string Action { get; set; } = "kill";
+
+    /// <summary>Which node the <c>edition-phase</c> fault hits: <c>runner</c> (the default), the node that runs the
+    /// statement of the phase, or <c>other</c>.</summary>
+    public string Victim { get; set; } = "runner";
 
     /// <summary>The table whose key space the <c>split</c> fault divides, in the workload's database. Default
     /// <c>workload_accounts</c>, the bank table.</summary>
@@ -214,8 +225,20 @@ public sealed class NemesisEvent
         if (Fault != "migrate" && (Migration != 0 || Rollback))
             throw new NemesisException($"nemesis event '{Fault}': 'migration' and 'rollback' are only meaningful for the migrate fault");
 
-        if (KillWaitSeconds is not null && Fault is not ("kill-ddl-txn" or "pause-ddl-stager"))
-            throw new NemesisException($"nemesis event '{Fault}': 'kill_wait_seconds' is only meaningful for the kill-ddl-txn and pause-ddl-stager faults");
+        if (KillWaitSeconds is not null && Fault is not ("kill-ddl-txn" or "pause-ddl-stager" or "edition-phase"))
+            throw new NemesisException($"nemesis event '{Fault}': 'kill_wait_seconds' is only meaningful for the kill-ddl-txn, pause-ddl-stager and edition-phase faults");
+
+        if (Fault != "edition-phase" && Phase is not null)
+            throw new NemesisException($"nemesis event '{Fault}': 'phase' is only meaningful for the edition-phase fault");
+
+        if (Fault == "edition-phase")
+            foreach ((string key, string? value, IReadOnlyList<string> known) in new[]
+                     {
+                         ("phase", Phase, Caraxes.Core.Editions.EditionPhaseGate.Phases), ("action", Action, EditionPhaseFault.Actions),
+                         ("victim", Victim, EditionPhaseFault.Victims),
+                     })
+                if (value is null || !known.Contains(value))
+                    throw new NemesisException($"nemesis event 'edition-phase': {key} must be one of {string.Join(", ", known)}, got '{value}'");
 
         if (KillWaitSeconds is < 1)
             throw new NemesisException($"nemesis event '{Fault}': kill_wait_seconds must be >= 1, got {KillWaitSeconds}");

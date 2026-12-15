@@ -83,6 +83,7 @@ skips the fault. The timeline records the number of tries.
 | `migrate` | Runs a schema migration in one transaction. | No action. | [Schema changes](schema-changes.md) |
 | `kill-ddl-txn` | Kills a transaction that holds the DDL lock. | No action. | [Transactional DDL](ddl.md) |
 | `pause-ddl-stager` | Freezes the node of a migration that is about to commit a constraint. | Unfreezes it. | [Transactional DDL](ddl.md) |
+| `edition-phase` | Kills, freezes or cuts off a node while an edition migration is in a named phase. | Undoes the action. | [Schema editions](editions.md) |
 
 The `leader-transfer`, `split`, `backup`, and `remove-node` faults call CamusDB endpoints that accept only local
 requests when authentication is off. Caraxes sends these requests from inside the network namespace of the node

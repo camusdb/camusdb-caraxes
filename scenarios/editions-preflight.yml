@@ -1,0 +1,51 @@
+# SCHEMA EDITIONS UNDER LOAD, NO FAULTS. Two lanes run edition migrations one after another: the block (USING and DOWN
+# USING columns, a type change, renames, a created and a dropped table), a time with two live editions, then a completion,
+# a rollback or a deadline. Clients of the previous edition, of no edition and of the new edition read and write the same
+# rows on every node all the time, and the bank workload runs beside them. Lane 1 shares the bank's database. Everything
+# must pass here before editions-faults says anything about faults.
+#
+# Outcomes on CamusDB c7c1effa (Kahuna.Core 1.20.5, Kommander 1.16.4):
+#  p3, 2026-12-15: FAIL. 30 blocks committed, 16 completions, 14 rollbacks, 28,944 writes, 8.3 million rows checked, no
+#  write lost. 103 other-edition-view and 14 commit-crossing violations, one more commit-crossing reported as garbage by
+#  the judge of that time. Longest write stall 0.5 s.
+#
+# Outcomes on CamusDB 4e2690a8 with the edition fixes (Kahuna.Core 1.21.0, Kommander 1.16.7):
+#  p8, 2026-12-15: PASS. 27 blocks committed, 21 completions, 6 rollbacks, 25,691 writes, none with an unknown outcome,
+#  8.6 million rows checked, no violation and no ungraded finding. Longest write stall 0.3 s.
+#
+# Run with --skip-build.
+name: editions-preflight
+cluster:
+  name: editions-preflight
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: read_committed
+  memory_limit_mb: 4096
+  camusdb:
+    transactional_ddl_enabled: true
+    edition_min_deadline_ms: 1000
+    edition_recent_use_ms: 3000
+    edition_deadline_check_interval_ms: 1000
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ed6"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 180s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+editions:
+  lanes: 2
+  rows: 4000
+  max_stall_seconds: 15
+  require: { completed: 6, rolled_back: 2 }
+checks:
+  require_no_divergent_apply: true

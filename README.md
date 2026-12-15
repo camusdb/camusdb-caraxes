@@ -64,6 +64,7 @@ Workloads:
 | [Workloads](docs/workloads.md) | The workload kinds, the common keys, and the `bank`, `fanout`, and `tokens` workloads. |
 | [Elle](docs/elle.md) | The `append`, `rw`, and `predicate` workloads, checked with the Elle history checker. |
 | [Transactional DDL](docs/ddl.md) | The `ddl:` block: schema changes in transactions, and its checker. |
+| [Schema editions](docs/editions.md) | The `editions:` block: edition migrations with clients of every edition, and the `edition-phase` fault. |
 | [TPC-H](docs/tpch.md) | The `tpch` workload: 22 analytical queries with checked answers. |
 | [TPC-C](docs/tpcc.md) | The `tpcc` workload: the TPC-C transaction mix with consistency checks. |
 

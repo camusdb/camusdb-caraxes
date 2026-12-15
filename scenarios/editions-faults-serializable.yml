@@ -1,0 +1,78 @@
+# THE FAULTS OF editions-faults UNDER SERIALIZABLE ISOLATION, with another nemesis seed. Serializable adds read locks and
+# read validation to every transaction that crosses a fill, a COMMIT of a block, a completion or a rollback. What must
+# hold is the same; see editions-faults.yml.
+#
+# Outcomes on CamusDB c7c1effa (Kahuna.Core 1.20.5, Kommander 1.16.4):
+#  f2, 2026-12-15: FAIL. 51 blocks committed, 34 completions, 17 rollbacks, 3 endings resumed, 2 COMMITs without an answer,
+#  14 of 15 phase faults inside their phase, 77,081 writes, 24.9 million rows checked, no write lost. Three wrong-edition
+#  violations with the cause of f1. One end-state violation: one row stayed locked for 6.5 minutes after the kill of the
+#  node that coordinated its transaction, until the partition changed leader; scans of the table failed with CADB0504.
+#
+# Outcomes on CamusDB 4e2690a8 with the edition fixes (Kahuna.Core 1.21.0, Kommander 1.16.7):
+#  f9, 2026-12-15: PASS. 47 blocks committed, 36 completions, 11 rollbacks, 5 endings resumed, 2 COMMITs without an answer,
+#  15 of 15 phase faults inside their phase, 53,648 writes, 24.1 million rows checked, no violation and no ungraded
+#  finding, no row left locked. Longest COMMIT 17.0 s, longest write stall 18.6 s.
+#
+# Run with --skip-build.
+name: editions-faults-serializable
+cluster:
+  name: editions-faults-ser
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  locking: optimistic
+  isolation: serializable
+  memory_limit_mb: 4096
+  camusdb:
+    transactional_ddl_enabled: true
+    edition_min_deadline_ms: 1000
+    edition_recent_use_ms: 3000
+    edition_deadline_check_interval_ms: 1000
+  camusdb_repo: "~/camusdb"
+  image: "caraxes/camusdb:ed6"
+workload:
+  kind: bank
+  database: caraxes
+  rows: 10000
+  mode: closed
+  workers: 16
+  connections: 8
+  duration: 720s
+  warmup: 20s
+  drain: 10s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+editions:
+  lanes: 2
+  rows: 4000
+  require:
+    completed: 12
+    rolled_back: 6
+    phase_hits: 6
+    resumed: 2
+    unknown_commits: 1
+nemesis:
+  seed: 2
+  events:
+    - { at: 40s,  fault: edition-phase, phase: fill,     action: kill,      victim: runner, duration: 12s }
+    - { at: 80s,  fault: edition-phase, phase: commit,   action: kill,      victim: runner, duration: 12s }
+    - { at: 120s, fault: edition-phase, phase: complete, action: kill,      victim: runner, duration: 12s }
+    - { at: 160s, fault: edition-phase, phase: rollback, action: kill,      victim: runner, duration: 12s, kill_wait_seconds: 40 }
+    - { at: 215s, fault: edition-phase, phase: commit,   action: pause,     victim: runner, duration: 15s }
+    - { at: 260s, fault: edition-phase, phase: complete, action: partition, victim: runner, duration: 15s }
+    - { at: 305s, fault: edition-phase, phase: fill,     action: kill,      victim: other,  duration: 12s }
+    - { at: 345s, fault: edition-phase, phase: commit,   action: kill,      victim: other,  duration: 12s }
+    - { at: 385s, fault: edition-phase, phase: active,   action: partition, victim: other,  duration: 20s }
+    - { at: 430s, fault: edition-phase, phase: complete, action: kill,      victim: other,  duration: 12s }
+    - { at: 470s, fault: edition-phase, phase: rollback, action: partition, victim: other,  duration: 15s, kill_wait_seconds: 40 }
+    - { at: 530s, fault: edition-phase, phase: fill,     action: pause,     victim: runner, duration: 12s }
+    - { at: 570s, fault: edition-phase, phase: commit,   action: partition, victim: runner, duration: 15s }
+    - { at: 615s, fault: kill, target: leader, duration: 12s }
+    - { at: 650s, fault: edition-phase, phase: commit,   action: kill,      victim: runner, duration: 12s }
+    - { at: 690s, fault: edition-phase, phase: rollback, action: kill,      victim: other,  duration: 12s, kill_wait_seconds: 30 }
+checks:
+  max_recovery_seconds: 60
+  grade_recovery: false
+  require_no_divergent_apply: true
+teardown: true
