@@ -46,6 +46,8 @@ public static class SqlRest
             "CREATE" or "ALTER" or "DROP" or "RENAME" or "TRUNCATE" or "COMMENT" or "ANALYZE" or "KILL" => "/execute-sql-ddl",
             // SET CLUSTER SETTING and RESET CLUSTER SETTING are dispatched as DDL; the query route answers CADB0407.
             "SET" or "RESET" when LeadingKeyword(sql.TrimStart()[keyword.Length..]) == "CLUSTER" => "/execute-sql-ddl",
+            // BEGIN EDITION is a schema statement; the query route refuses it.
+            "BEGIN" when LeadingKeyword(sql.TrimStart()[keyword.Length..]) == "EDITION" => "/execute-sql-ddl",
             "INSERT" or "UPDATE" or "DELETE" or "UPSERT" or "REPLACE" => "/execute-sql-non-query",
             _ => "/execute-sql-query",
         };

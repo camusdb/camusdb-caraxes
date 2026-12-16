@@ -33,6 +33,7 @@ checks:               # the pass and fail rules (optional; all keys have default
 | `backup_verify` | The restore check after a backup scenario. | [Backups](backups.md) |
 | `schema_verify` | The schema check after a schema-change scenario. | [Schema changes](schema-changes.md) |
 | `ddl` | A transactional DDL workload beside the main workload. | [Transactional DDL](ddl.md) |
+| `editions` | Schema edition migrations, with clients of every edition, beside the main workload. | [Schema editions](editions.md) |
 | `settle_seconds` | The wait after seeding, so that leadership can settle. | [Performance](performance.md) |
 | `precondition_device_gb` | Disk ballast before the measured window. | [Performance](performance.md#steady-disk-regime) |
 | `teardown` | `false` keeps the cluster up after the run. Default: `true`. | |

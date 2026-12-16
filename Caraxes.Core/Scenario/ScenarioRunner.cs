@@ -186,6 +186,13 @@ public sealed class ScenarioRunner
                 await ddlDriver.VerifyEndStateAsync(ddlNodes, cancellationToken).ConfigureAwait(false);
             }
 
+            if (editionsDriver is not null && editionsDriver.SetupError is null)
+            {
+                Console.WriteLine("==> reading the end state of the edition migrations on the live cluster");
+                List<NodePlan> editionNodes = plan.Nodes.Concat(nemesisContext?.JoinedNodes.Select(j => j.Node) ?? []).ToList();
+                await editionsDriver.VerifyEndStateAsync(editionNodes, cancellationToken).ConfigureAwait(false);
+            }
+
             // Still up, and quiescent: the chain is closed over the final ledger and the live
             // fingerprint is read now, so the rehearsal after teardown has something exact to match.
             if (scenario.BackupVerify is not null)
@@ -257,6 +264,7 @@ public sealed class ScenarioRunner
 
         ScenarioVerdict verdict = BuildVerdict(run!, artifactsDir, notes);
         ddlDriver?.Dispose();
+        editionsDriver?.Dispose();
         return Finalize(verdict, init, run);
     }
 
@@ -264,6 +272,13 @@ public sealed class ScenarioRunner
     private Caraxes.Core.Ddl.DdlDriver? ddlDriver;
 
     private Caraxes.Core.Ddl.DdlCheckResult? ddlResult;
+
+    /// <summary>The edition migrations, when the scenario runs them; built per run.</summary>
+    private Caraxes.Core.Editions.EditionsDriver? editionsDriver;
+
+    private Caraxes.Core.Editions.EditionsResult? editionsResult;
+
+    private string? editionsError;
 
     /// <summary>Elle's verdict on an append run's history; null when no check ran.</summary>
     private ElleResult? elleResult;
@@ -414,6 +429,16 @@ public sealed class ScenarioRunner
             ddlTask = ddlDriver.RunAsync(sideStop.Token, cancellationToken);
         }
 
+        Task? editionsTask = null;
+        if (scenario.Editions is not null)
+        {
+            editionsDriver = new Caraxes.Core.Editions.EditionsDriver(
+                scenario.Editions, scenario.Workload.Database, scenario.Workload.Warmup, scenario.Workload.Duration, plan.Nodes,
+                Path.Combine(runDir, "editions-history.jsonl"), Environment.TickCount & 0xffff);
+            nemesisContext.EditionGate = editionsDriver.Gate;
+            editionsTask = editionsDriver.RunAsync(sideStop.Token, cancellationToken);
+        }
+
         Task? nemesisTask = scenario.Nemesis is null
             ? null
             : new NemesisRunner(plan, nemesisContext).RunAsync(scenario.Nemesis, timelinePath, sideStop.Token);
@@ -446,6 +471,16 @@ public sealed class ScenarioRunner
             catch (Exception e)
             {
                 notes.Add($"ddl driver reported: {e.GetType().Name}: {e.Message}");
+            }
+
+            try
+            {
+                if (editionsTask is not null)
+                    await editionsTask.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                editionsError = e.ToString();
             }
 
             try
@@ -732,6 +767,7 @@ public sealed class ScenarioRunner
         GradeSplits(notes, ref passed);
         GradeMigrations(notes, ref passed);
         GradeDdl(outputDir, notes, ref passed);
+        GradeEditions(outputDir, notes, ref passed);
         GradeSchemaVerify(outputDir, notes, ref passed);
         GradeDivergentApply(outputDir, notes, ref passed);
         GradeStaleBaseCommits(outputDir, notes, ref passed);
@@ -995,6 +1031,59 @@ public sealed class ScenarioRunner
             notes.Add("  CHECK FAILED: VACUOUS: no migration committed");
             passed = false;
         }
+    }
+
+    /// <summary>Writes <c>editions-verify.json</c> and fails the run on a violation that the scenario does not tolerate, or
+    /// on a coverage bound that the run did not reach.</summary>
+    private void GradeEditions(string outputDir, List<string> notes, ref bool passed)
+    {
+        if (scenario.Editions is not { } spec)
+            return;
+
+        string? failure = editionsDriver is null ? "the driver did not run (the workload or seeding failed before it)"
+            : editionsDriver.SetupError is not null ? $"the setup failed, so no migration ran: {editionsDriver.SetupError}"
+            : editionsError;
+        if (failure is not null)
+        {
+            notes.Add($"  CHECK FAILED: editions: {failure}");
+            passed = false;
+        }
+
+        if (editionsDriver is null || editionsDriver.SetupError is not null)
+            return;
+
+        Caraxes.Core.Editions.EditionsResult result = editionsResult = editionsDriver.BuildResult();
+        File.WriteAllText(Path.Combine(outputDir, "editions-verify.json"), JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+        static string Counts<T>(Dictionary<string, T> counts) => counts.Count == 0 ? "none" : string.Join(", ", counts.Select(c => $"{c.Key} {c.Value:N0}"));
+
+        bool ok = result.Passed(spec);
+        notes.Add($"editions: {(ok ? "PASS" : "FAIL")} — {result.Migrations:N0} block(s): {result.Committed:N0} committed, {result.BlocksRolledBack:N0} rolled back on " +
+                  $"purpose, {result.BlocksRefused:N0} refused, {result.UnknownCommits:N0} COMMIT(s) without an answer; {result.Completed:N0} completed, " +
+                  $"{result.RolledBack:N0} rolled back, {result.Deadlines:N0} deadline(s), {result.Resumed:N0} ending(s) resumed (editions-verify.json, editions-history.jsonl)");
+        notes.Add($"  editions clients: {result.WritesCommitted:N0} writes committed, {result.WritesUnknown:N0} unknown, {result.RowsChecked:N0} rows checked; reads by group: " +
+                  $"{Counts(result.ReadsByGroup)}; explained refusals: {Counts(result.ExplainedRefusals)}; retryable or unknown answers: {Counts(result.TransientAnswers)}");
+        notes.Add($"  editions timing: fill p50 {result.FillP50Ms} ms, max {result.FillMaxMs} ms; COMMIT p50 {result.CommitP50Ms} ms, max {result.CommitMaxMs} ms; ending p50 " +
+                  $"{result.EndingP50Ms} ms, max {result.LongestEndingSeconds} s; longest write stall {result.LongestWriteStallSeconds} s ({result.LongestWriteStallAt})");
+        notes.Add($"  editions faults: {result.PhaseFaults} phase fault(s), in their phase: {Counts(result.PhaseHitsByPhase)}; block codes: {Counts(result.BlockCodes)}; " +
+                  $"ending codes: {Counts(result.EndingCodes)}");
+
+        foreach (IGrouping<string, Caraxes.Core.Editions.EditionFinding> group in result.Violations.GroupBy(v => v.Class))
+        {
+            notes.Add($"  {(spec.Tolerate.Contains(group.Key) ? "tolerated" : "CHECK FAILED")}: editions {group.Key}: {result.ViolationCounts[group.Key]:N0} violation(s)");
+            foreach (Caraxes.Core.Editions.EditionFinding violation in group.Take(5))
+                notes.Add($"    {violation.At / 1000:0.0} s {violation.Lane} ({violation.Phase}): {violation.Message}");
+        }
+
+        foreach (IGrouping<string, Caraxes.Core.Editions.EditionFinding> group in result.Findings.GroupBy(f => f.Class))
+        {
+            notes.Add($"  editions finding {group.Key} (not graded): {result.FindingCounts[group.Key]:N0}");
+            foreach (Caraxes.Core.Editions.EditionFinding finding in group.Take(3))
+                notes.Add($"    {finding.At / 1000:0.0} s {finding.Lane} ({finding.Phase}): {finding.Message}");
+        }
+
+        foreach (string vacuous in result.Vacuous)
+            notes.Add($"  CHECK FAILED: VACUOUS: editions: {vacuous}");
+        passed &= ok;
     }
 
     /// <summary>
@@ -1752,6 +1841,23 @@ public sealed class ScenarioRunner
                     findings = ddlResult.FindingCounts,
                     vacuous = ddlResult.Vacuous,
                     longestStallSeconds = ddlResult.LongestStallSeconds,
+                },
+            editions = editionsResult is null
+                ? null
+                : new
+                {
+                    passed = scenario.Editions is not null && editionsError is null && editionsResult.Passed(scenario.Editions),
+                    migrations = editionsResult.Migrations,
+                    committed = editionsResult.Committed,
+                    completed = editionsResult.Completed,
+                    rolledBack = editionsResult.RolledBack,
+                    unknownCommits = editionsResult.UnknownCommits,
+                    resumed = editionsResult.Resumed,
+                    phaseHits = editionsResult.PhaseHitsByPhase,
+                    violations = editionsResult.ViolationCounts,
+                    findings = editionsResult.FindingCounts,
+                    vacuous = editionsResult.Vacuous,
+                    longestWriteStallSeconds = editionsResult.LongestWriteStallSeconds,
                 },
             camusdbGitCommit = TryGitCommit(scenario.Cluster.EffectiveCamusdbRepo),
             initExitCode = init?.ExitCode,

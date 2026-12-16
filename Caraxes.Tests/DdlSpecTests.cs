@@ -125,7 +125,7 @@ public sealed class DdlSpecTests
               events:
                 - { at: 5s, fault: kill, target: camus2, kill_wait_seconds: 9 }
             """));
-        Assert.That(refused!.Message, Does.Contain("only meaningful for the kill-ddl-txn and pause-ddl-stager faults"));
+        Assert.That(refused!.Message, Does.Contain("only meaningful for the kill-ddl-txn, pause-ddl-stager and edition-phase faults"));
     }
 
     [Test]

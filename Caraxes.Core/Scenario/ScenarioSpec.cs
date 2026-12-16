@@ -47,6 +47,9 @@ public sealed class ScenarioSpec
     /// <summary>The transactional DDL workload that runs beside the workload, and its checker. Absent = none.</summary>
     public Caraxes.Core.Ddl.DdlSpec? Ddl { get; set; }
 
+    /// <summary>The schema edition migrations that run beside the workload, with their clients. Absent = none.</summary>
+    public Caraxes.Core.Editions.EditionsSpec? Editions { get; set; }
+
     /// <summary>Tear the cluster down after the run. Default true; set false to leave it up for
     /// inspection (the run still completes and artifacts are collected either way).</summary>
     public bool Teardown { get; set; } = true;
@@ -180,6 +183,7 @@ public sealed class ScenarioSpec
         BackupVerify?.Validate(this);
         SchemaVerify?.Validate();
         ValidateDdl();
+        ValidateEditions();
 
         // Cross-block, so it lives here rather than in WorkloadSpec: the workload names a node and
         // only the cluster block knows how many there are. Caught at read time because the
@@ -223,6 +227,38 @@ public sealed class ScenarioSpec
         if (Ddl.Uses("shared_index") && Ddl.SharedTable == "workload_accounts" && Workload.Kind is not ("bank" or "accounts"))
             throw new ScenarioException(
                 $"'ddl.templates.shared_index' builds on workload_accounts, which the '{Workload.Kind}' workload does not create; set 'ddl.shared_table' and 'ddl.shared_column'");
+    }
+
+    /// <summary>The <c>editions:</c> block and the node settings it needs: transactional DDL, a minimum deadline below the
+    /// one it asks for, and a recent-use time below its quiet time.</summary>
+    private void ValidateEditions()
+    {
+        if (Nemesis?.Events.Any(e => e.Fault == "edition-phase") == true && Editions is null)
+            throw new ScenarioException("the scenario has an 'edition-phase' fault and no 'editions:' block");
+        if (Editions is null)
+            return;
+
+        try
+        {
+            Editions.Validate();
+            Caraxes.Core.Nemesis.DurationParser.Parse(Workload.Warmup);
+            Caraxes.Core.Nemesis.DurationParser.Parse(Workload.Duration);
+        }
+        catch (Exception e) when (e is Caraxes.Core.Editions.EditionsSpecException or FormatException)
+        {
+            throw new ScenarioException(e.Message);
+        }
+
+        if (CamusdbSetting("transactional_ddl_enabled") == "false")
+            throw new ScenarioException("the 'editions:' block needs 'cluster.camusdb.transactional_ddl_enabled: true'");
+
+        if (Editions.Endings.GetValueOrDefault("deadline") > 0
+            && !(long.TryParse(CamusdbSetting("edition_min_deadline_ms"), out long least) && least <= Editions.DeadlineSeconds * 1000L))
+            throw new ScenarioException("the 'deadline' ending of 'editions:' needs 'cluster.camusdb.edition_min_deadline_ms' at or below 'editions.deadline_seconds'");
+
+        if (Editions.Endings.GetValueOrDefault("complete_clean") > 0
+            && !(long.TryParse(CamusdbSetting("edition_recent_use_ms"), out long recent) && recent < Editions.QuietMs))
+            throw new ScenarioException("the 'complete_clean' ending of 'editions:' needs 'cluster.camusdb.edition_recent_use_ms' below 'editions.quiet_ms'");
     }
 
     private string? CamusdbSetting(string key) =>
