@@ -1,0 +1,81 @@
+# Background ANALYZE soak, arm 7: analyze-bank-w256-slowdown with a server whose scan reads on after a page that the store could
+# not serve, instead of starting again. Read: read retries above 0, no scan that ended as "failed", and fewer rows read for
+# nothing.
+# Rerun with --skip-build, since the scenario names its image. Report: tools/p3c/analyze-soak.py runs/scenarios/<run>
+# The image is the server of camusdb pull request 35.
+# d1 (2026-12-16): no scan failed on a read (4 in analyze-bank-w256-slowdown c1), and one finished after a retry. The share of
+# rows read for nothing stayed at 46% of the whole run, because leadership moved more often and stopped 15 scans. The verdict
+# is FAIL: a disk stall stopped all operations for a few seconds, and two setting changes were refused. One of them was not
+# applied, so the report script rejects the run and it gives no foreground cost. The data checks passed.
+name: analyze-bank-w256-resume
+cluster:
+  name: anw256r
+  nodes: 3
+  partitions: 3
+  replication_factor: 3
+  placement_rebalancer: true
+  leader_balancer: true
+  locking: optimistic
+  isolation: serializable
+  diagnostics: true
+  memory_limit_mb: 4096
+  kahuna:
+    storage: solarium
+    wal_storage: solarium
+    one_phase_apply_time_validation: true
+    # 60 s, as tpcc-w4-solarium: the load writes more than 1 million rows, and the committed-head ledger keeps one entry for
+    # each written key for this long.
+    staged_base_fence_retention_ms: 60000
+    durable_materialize_on_resolve: true
+    rocksdb_shared_memory_budget_mb: 768
+    rocksdb_shared_memtable_budget_mb: 256
+  env:
+    MALLOC_ARENA_MAX: "2"
+  camusdb_repo: "~/camusdb-analyze-wt"
+  image: "caraxes/camusdb:an-resume1"
+  camusdb:
+    point_read_row_id_cache_enabled: true
+    # The stress cadence: a table is due after 500 mutations and the sweep runs every 5 s, so a scan runs almost all the
+    # time that collection is on. The scan itself keeps its defaults (50,000 rows/s, one table at a time).
+    auto_analyze_enabled: true
+    auto_analyze_check_interval_ms: 5000
+    auto_analyze_fraction_stale_rows: 0
+    auto_analyze_min_stale_rows: 500
+workload:
+  kind: bank
+  database: caraxes
+  rows: 1000000
+  mode: closed
+  workers: 256
+  connections: 128
+  duration: 20m
+  warmup: 5m               # the ballast below ends inside the warm-up
+  drain: 30s
+  read_percent: 50
+  write_percent: 50
+  expect_faults: true
+  node_metrics: true
+  metrics_interval: 5s
+  cluster_facts: true
+  # Off, so each node gets a third of the requests. The load gate reads the in-flight count of the sweeping node only, and
+  # with learned routing that count depends on which node leads the table.
+  routing_mode: "off"
+  # No scan_probe_interval: its COUNT(*) would add to the row-scan counter that shows how much the collector read.
+nemesis:
+  seed: 1
+  events:                  # OFF | ON ON | OFF OFF | ON ON | OFF, so a linear drift of the host or the table cancels out
+    - { at: 5m,     fault: sql, target: camus1, duration: 1s, sql: "SET CLUSTER SETTING auto_analyze_enabled = false" }
+    - { at: 450s,   fault: sql, target: camus2, duration: 1s, sql: "SET CLUSTER SETTING auto_analyze_enabled = true" }
+    - { at: 750s,   fault: sql, target: camus3, duration: 1s, sql: "SET CLUSTER SETTING auto_analyze_enabled = false" }
+    - { at: 1050s,   fault: sql, target: camus1, duration: 1s, sql: "SET CLUSTER SETTING auto_analyze_enabled = true" }
+    - { at: 1350s,  fault: sql, target: camus2, duration: 1s, sql: "SET CLUSTER SETTING auto_analyze_enabled = false" }
+checks:
+  grade_recovery: false    # the events are setting changes, not faults
+  require_recovery: false
+  require_client_headroom: true
+  require_cluster_facts: true
+  require_quiet_host: true
+# 48 GiB of synced ballast during the warm-up, so every block runs with the disk in its slow, steady state. In the preflight,
+# without it, throughput fell from 1,750 to 1,023 ops/s between two blocks with the same settings.
+precondition_device_gb: 48
+teardown: true

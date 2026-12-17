@@ -34,6 +34,10 @@ Modes:
   10% from the row above carries a `*`. Each run's `unit-costs.json` is reused when the current schema wrote it
   and computed and cached otherwise, so the first pass over a runs directory is the backfill.
 
+`analyze-soak.py <runDir>` is a separate script for the `scenarios/analyze-*.yml` soaks. These turn background `ANALYZE`
+off and on in blocks inside one run. The script compares the blocks (throughput, latency, CPU, allocation) and reports
+the cost of each million rows scanned, the scans that finished, and the rows read for scans that did not.
+
 ## Why comparisons are per replicate
 
 This host moves the cost of one durable Raft write by up to **4.5x between runs** — the `fanout` cell
