@@ -11,7 +11,8 @@
 #   TOOL=<dir holding dotnet-trace.dll> SCENARIO=h8ac8-tmpfs CLUSTER=h8ac8tmpfs TAG=ctr1 tools/p3c/contention-trace.sh
 #
 # Output: runs/scenarios/<scenario>-<tag>/diagnostics/w{1,2}-camusN.nettrace, metrics-w{1,2}-camusN-{before,after}.txt and
-# windows.csv (label,start_unix_s,end_unix_s); the driver log is runs/contention-trace-driver-<tag>.log.
+# windows.csv (label,start_unix_s,end_unix_s); the driver log is runs/contention-trace-driver-<scenario>-<tag>.log, with
+# each node's dotnet-trace output in <log>.camusN. A rerun with the same scenario and tag appends to the same log.
 # Read them with:  dotnet run -c Release --project tools/lockattr -- <dir>/w1-camus*.nettrace --ops <ops in window>
 #
 # Optional: EXTRA="--profile dotnet-sampled-thread-time" adds per-thread stack samples to the same session, so
@@ -28,7 +29,7 @@ first_at=${FIRST_AT:-300}    # seconds after the workload starts (warm-up is 180
 second_at=${SECOND_AT:-840}  # 11 min into the measured window; 0 = no second window
 extra=${EXTRA:-}
 duration=${DURATION:-00:00:01:00}
-log=~/camusdb-caraxes/runs/contention-trace-driver-$tag.log
+log=~/camusdb-caraxes/runs/contention-trace-driver-$scenario-$tag.log
 out=~/camusdb-caraxes/runs/scenarios/$scenario-$tag/diagnostics
 note() { echo "$(date -Is) $*" >> "$log"; }
 port() { echo $((15094 + ${1#camus})); }
@@ -55,26 +56,31 @@ window() { # $1 = label
 }
 
 note "=== START contention-trace scenario=$scenario tag=$tag extra=[$extra] duration=$duration ==="
+from=$(wc -l < "$log")  # this run's START line: an earlier run's lines above it must not match the waits below
 dotnet run --project Caraxes -c Release -- run --scenario "scenarios/$scenario.yml" --tag "$tag" --skip-build >> "$log" 2>&1 &
 rpid=$!
-until grep -q '==> running workload' "$log"; do
+until tail -n +"$from" "$log" | grep -q '==> running workload'; do
   kill -0 "$rpid" 2>/dev/null || { note "run exited before the workload started"; exit 1; }
   sleep 2
 done
 t_start=$(date +%s)
 note "workload started"
 mkdir -p "$out"; echo "label,start_unix_s,end_unix_s" > "$out/windows.csv"
+copied=1
 for n in camus1 camus2 camus3; do
-  docker exec "$cluster-$n" mkdir -p /diag
-  docker cp "$tool/." "$cluster-$n:/diag/" >> "$log" 2>&1
+  { docker exec "$cluster-$n" mkdir -p /diag && docker cp "$tool/." "$cluster-$n:/diag/"; } >> "$log" 2>&1 || copied=0
 done
-note "tool copied into the three nodes"
-sleep $(( first_at - ($(date +%s) - t_start) ))
-window w1
-if [ "$second_at" -gt 0 ]; then
-  sleep $(( second_at - ($(date +%s) - t_start) ))
-  window w2
+if [ "$copied" -eq 1 ]; then
+  note "tool copied into the three nodes"
+  sleep $(( first_at - ($(date +%s) - t_start) ))
+  window w1
+  if [ "$second_at" -gt 0 ]; then
+    sleep $(( second_at - ($(date +%s) - t_start) ))
+    window w2
+  fi
+  note "traces done; waiting for the run"
+else
+  note "copying the tool into a node failed: no traces; waiting for the run"
 fi
-note "traces done; waiting for the run"
 wait "$rpid"
 note "=== END contention-trace exit=$? ==="
