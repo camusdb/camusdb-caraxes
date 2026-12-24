@@ -55,4 +55,5 @@ checks:
   require_recovery: false
   require_progress_under_fault: false
   require_split: true
+  split_tables: [repro_marks]   # the table of tools/branch/split-repro.py; workload_accounts does not split here
 teardown: true

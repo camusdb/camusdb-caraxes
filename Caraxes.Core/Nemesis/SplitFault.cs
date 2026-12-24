@@ -25,6 +25,9 @@ public sealed record SplitOutcome(
     bool Ok,
     string? Reason)
 {
+    /// <summary>Whether the run fails when this split did not commit (<c>split_required</c>).</summary>
+    public bool Required { get; init; } = true;
+
     public string Describe()
     {
         string space = Index is null ? $"rows of {Table}" : $"index {Index} of {Table}";
@@ -76,7 +79,8 @@ public sealed class SplitAnswerException(string message) : Exception(message);
 /// <para>The window. The split completes inside the call, so the heal is a no-op that closes the window
 /// <c>duration</c> later for the correlator. The outcome goes to the timeline and to
 /// <see cref="NemesisContext.SplitOutcomes"/>, and the verdict fails a run in which a scheduled split did
-/// not commit: a cutover that never happened is the scenario's claim not happening. A failed outcome
+/// not commit: a cutover that never happened is the scenario's claim not happening. The exception is an
+/// event with <c>split_required: false</c>, for a scenario that needs a split and not that one. A failed outcome
 /// names the last ask, and keeps the error of an earlier ask that a later answer followed.</para>
 /// </summary>
 public sealed class SplitFault : IFault
@@ -88,11 +92,13 @@ public sealed class SplitFault : IFault
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Outcomes after which the same ask can succeed a moment later. <c>MedianScanFailed</c> is
-    /// CamusDB's own: Kahuna gave up on the scan that picks the split key, and no split was attempted.</summary>
+    /// CamusDB's own: Kahuna gave up on the scan that picks the split key, and no split was attempted.
+    /// <c>ProbeIndeterminate</c> and <c>UnsettledMovingIntents</c> are determinate answers, the map did not
+    /// change, that Kahuna asks the caller to retry: a write in the range was still settling.</summary>
     private static readonly IReadOnlySet<string> RetryableStatuses = new HashSet<string>(StringComparer.Ordinal)
     {
         "BelowMinRangeSize", "PartitionCreationFailed", "QuiesceFailed", "TransferFailed", "CutoverFailed", "ConcurrentSplit", "Indeterminate",
-        "MedianScanFailed",
+        "MedianScanFailed", "ProbeIndeterminate", "UnsettledMovingIntents",
     };
 
     private readonly NemesisContext context;
@@ -105,14 +111,16 @@ public sealed class SplitFault : IFault
 
     private readonly int retries;
 
+    private readonly bool required;
+
     private readonly Func<NodePlan, CancellationToken, Task<SplitRangeResult>> ask;
 
     private readonly Func<CancellationToken, Task> pause;
 
     private string? lastOutcome;
 
-    public SplitFault(NemesisContext context, string table, string? index, TimeSpan budget, int retries)
-        : this(context, table, index, budget, retries, ask: null, pause: null)
+    public SplitFault(NemesisContext context, string table, string? index, TimeSpan budget, int retries, bool required = true)
+        : this(context, table, index, budget, retries, ask: null, pause: null, required)
     {
     }
 
@@ -124,13 +132,15 @@ public sealed class SplitFault : IFault
     public SplitFault(
         NemesisContext context, string table, string? index, TimeSpan budget, int retries,
         Func<NodePlan, CancellationToken, Task<SplitRangeResult>>? ask,
-        Func<CancellationToken, Task>? pause)
+        Func<CancellationToken, Task>? pause,
+        bool required = true)
     {
         this.context = context;
         this.table = table;
         this.index = string.IsNullOrWhiteSpace(index) ? null : index.Trim();
         this.budget = budget;
         this.retries = retries;
+        this.required = required;
         this.ask = ask ?? AskNodeAsync;
         this.pause = pause ?? (cancellationToken => Task.Delay(RetryDelay, cancellationToken));
     }
@@ -264,7 +274,10 @@ public sealed class SplitFault : IFault
             last?.SplitKey,
             last?.NewPartitionId ?? 0,
             attempts, seconds, ok,
-            reason ?? "no node answered");
+            reason ?? "no node answered")
+        {
+            Required = required,
+        };
 
         context.RecordSplit(outcome);
         lastOutcome = outcome.Describe();

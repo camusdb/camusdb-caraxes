@@ -5,14 +5,25 @@
 # append scenario is hash-routed, so this is the CamusDB-level arm of the Kahuna nightly's
 # `append / partition,placement,range` job.
 #
-# How the splits happen. The list-append table grows during the run: each list takes at most 64 appends,
-# then its slot moves to a new key, so a 2-minute run writes several hundred keys (an append-smoke run
-# wrote about 1,450). The count branch splits a range once it holds range_split_threshold keys, and each
-# child is left alone for the settle window, so splits keep coming for the whole run. The seeded dataset is
-# kept small (rows: 200) so the seeding does few splits before the run starts; those do not count anyway.
+# How the splits happen. The list-append table grows during the run: each list takes at most 64 appends, then
+# its slot moves to a new key, so a nightly run writes 600 to 1,100 keys. Two sources split its ranges:
 #
-# checks.require_split fails the run as VACUOUS when no partition appeared in the placement samples, so a
-# missed split precondition cannot pass as a green split run.
+#   - The count branch splits a range that holds range_split_threshold keys. It looks once per 60 s, so a run has
+#     two sweeps. The threshold is 120, the lowest that range_split_min_range_size permits, so that the first
+#     sweep finds enough keys.
+#   - Two split faults ask for a split of the rows, from just before the partition of a node until the kill, and
+#     of the primary index, while a node is dead. A fault asks again after a refusal; a sweep does not.
+#
+# No one attempt is certain. A split takes a lock on the upper half of the range, a writer's exclusive range lock
+# refuses it, and the 8 lists that take the appends are always in the upper half of the rows. Of 39 sweep attempts
+# on this table in 15 nights, 16 committed, and a live run refused the rows for 60 s. So the faults have
+# split_required: false, and require_split below is the check: the run needs one split of the table, whichever.
+# On 2026-12-24, before the faults, sweep 1 found 193 keys against a threshold of 200, sweep 2 was refused, and
+# the run was VACUOUS.
+#
+# checks.require_split fails the run as VACUOUS when no range of elle_append split. The seeded accounts table
+# splits too, on some nights after the workload started, and this workload never touches it. A check of the new
+# partitions alone passed on 2026-12-11, 2026-12-16 and 2026-12-21 with no split of elle_append.
 name: append-split
 cluster:
   name: append-split
@@ -27,7 +38,7 @@ cluster:
   diagnostics: true
   kahuna:
     # Count branch. The threshold must be at least 2 x the minimum child size or the node refuses to start.
-    range_split_threshold: 200
+    range_split_threshold: 120
     range_split_min_range_size: 60
     # Load branch, as in split-preflight. The poll interval must stay below the window.
     range_split_load_threshold: 200
@@ -52,8 +63,12 @@ workload:
 nemesis:
   seed: 53
   events:
+    # Splits of one cluster run one at a time, so the asks for the rows end before the asks for the index start.
+    # Both bounds end before the workload does (130 s).
+    - { at: 25s, fault: split, target: camus3, duration: 5s, split_table: elle_append, split_timeout_seconds: 45, split_retries: 90, split_required: false }
     - { at: 30s, fault: partition, target: random, duration: 20s }
     - { at: 65s, fault: kill, target: random, duration: 20s }
+    - { at: 70s, fault: split, target: camus3, duration: 5s, split_table: elle_append, split_index: primary, split_timeout_seconds: 50, split_retries: 100, split_required: false }
     - { at: 100s, fault: leader-transfer, target: random }
 checks:
   max_recovery_seconds: 45

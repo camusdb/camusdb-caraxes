@@ -136,15 +136,26 @@ public sealed class ChecksSpec
     public bool RequireSpreadLeadership { get; set; }
 
     /// <summary>
-    /// Fail the run as vacuous when no key range split while the workload ran: no partition appeared in
-    /// the placement samples after the first one.
+    /// Fail the run as vacuous when no key range of the workload's tables split while the workload ran: no
+    /// range boundary of one of those tables, or of one of their indexes, appeared after the first sample.
     ///
     /// <para>Default false. Turn it on for a scenario whose claim is "correct while ranges split". Split
     /// settings that miss a precondition do not stop a node from starting, so a misconfigured split run
     /// looks the same as a working one, and its pass then says nothing about splits. Splits during the
     /// seeding <c>init</c> do not count: the poller starts with the measured invocation.</para>
+    ///
+    /// <para>A split of another table does not count either. The seeded accounts table splits a few seconds
+    /// after the seeding, so on some nights it split after the workload started, and <c>append-split</c>
+    /// passed three times with no split of the table that its history describes.</para>
     /// </summary>
     public bool RequireSplit { get; set; }
+
+    /// <summary>
+    /// The tables whose splits satisfy <see cref="RequireSplit"/>, in the workload's database. Empty (the
+    /// default) is <see cref="WorkloadSpec.OperationTables"/>, the tables that the workload kind works on.
+    /// Name them when something other than the workload makes the table that splits.
+    /// </summary>
+    public List<string> SplitTables { get; set; } = [];
 
     /// <summary>
     /// Fail the run as vacuous when no replica set changed while the workload ran: no partition's
@@ -170,10 +181,19 @@ public sealed class ChecksSpec
 
     /// <summary>An independent copy, field for field. Memberwise for the reason given on
     /// <see cref="WorkloadSpec.Clone"/>: a hand-written list silently drops the next field added.</summary>
-    public ChecksSpec Clone() => (ChecksSpec)MemberwiseClone();
+    public ChecksSpec Clone()
+    {
+        ChecksSpec copy = (ChecksSpec)MemberwiseClone();
+        copy.SplitTables = [.. SplitTables];
+        return copy;
+    }
 
     public void Validate()
     {
+        if (SplitTables.Count > 0 && !RequireSplit)
+            throw new ScenarioException("'checks.split_tables' names the tables that 'checks.require_split' watches, but require_split is off");
+        if (SplitTables.Any(string.IsNullOrWhiteSpace))
+            throw new ScenarioException("'checks.split_tables' has an empty table name");
         if (MinCommittedTxns < 0)
             throw new ScenarioException($"'checks.min_committed_txns' must be >= 0 (0 = off), got {MinCommittedTxns}");
         if (MaxRecoverySeconds <= 0)

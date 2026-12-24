@@ -88,7 +88,7 @@ as VACUOUS:
 
 | Key | Fails the run when | Page |
 |---|---|---|
-| `require_split` | No range split occurred during the workload. | [Range splits](range-splits.md) |
+| `require_split` | No range of the workload's tables split during the workload. `split_tables` names other tables. | [Range splits](range-splits.md) |
 | `require_replica_move` | No partition copy moved during the workload. | [Range splits](range-splits.md) |
 | `min_committed_txns` | The history has fewer committed transactions than this number. | [Elle](elle.md) |
 

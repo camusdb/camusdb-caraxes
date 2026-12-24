@@ -47,7 +47,7 @@ public static class FaultFactory
         "sql" => new SqlFault(context, e.Sql!, e.Expect, TimeSpan.FromSeconds(e.SqlTimeoutSeconds), e.SqlRetries),
         "migrate" => new MigrateFault(context, e.Migration, e.Rollback, TimeSpan.FromSeconds(e.SqlTimeoutSeconds), e.SqlRetries),
         "disk-corrupt" => new DiskCorruptFault(e.Damage!, e.DamageLayer, e.DamageFile, e.DamageSeed, e.DamageCount, context),
-        "split" => new SplitFault(context, e.SplitTable, e.SplitIndex, TimeSpan.FromSeconds(e.SplitTimeoutSeconds), e.SplitRetries),
+        "split" => new SplitFault(context, e.SplitTable, e.SplitIndex, TimeSpan.FromSeconds(e.SplitTimeoutSeconds), e.SplitRetries, e.SplitRequired),
         "kill-ddl-txn" => new KillDdlTxnFault(context, TimeSpan.FromSeconds(e.KillWaitSeconds ?? 20)),
         "pause-ddl-stager" => new PauseDdlStagerFault(context, TimeSpan.FromSeconds(e.KillWaitSeconds ?? 20)),
         "edition-phase" => new EditionPhaseFault(context, e.Phase!, e.Action, e.Victim, TimeSpan.FromSeconds(e.KillWaitSeconds ?? 20), (int)DurationParser.Parse(e.At).TotalMilliseconds),

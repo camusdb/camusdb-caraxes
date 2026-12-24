@@ -196,6 +196,12 @@ public sealed class NemesisEvent
     /// Default 60, half a second apart.</summary>
     public int SplitRetries { get; set; } = 60;
 
+    /// <summary>Whether the run fails when this <c>split</c> did not commit. Default true: a scenario that puts
+    /// a cutover inside another fault's window claims that cutover. False is for a scenario that claims only
+    /// that its table split while faults landed, which <c>checks.require_split</c> grades. Under pessimistic
+    /// writers one key space can refuse the quiesce for the whole bound, and that is not a fault of the run.</summary>
+    public bool SplitRequired { get; set; } = true;
+
     /// <summary>The index of a <c>camusN</c> name, or null when the name is not of that form.</summary>
     public static int? ParseNodeIndex(string name)
     {
@@ -268,6 +274,10 @@ public sealed class NemesisEvent
         else if (SplitIndex is not null)
         {
             throw new NemesisException($"nemesis event '{Fault}': 'split_index' is only meaningful for the split fault");
+        }
+        else if (!SplitRequired)
+        {
+            throw new NemesisException($"nemesis event '{Fault}': 'split_required' is only meaningful for the split fault");
         }
 
         if (NodeName.Length > 0 && ParseNodeIndex(NodeName) is null)

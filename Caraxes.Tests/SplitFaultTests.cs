@@ -52,6 +52,7 @@ public sealed class SplitFaultTests
         Assert.That(first.SplitIndex, Is.Null);
         Assert.That(first.SplitTimeoutSeconds, Is.EqualTo(60));
         Assert.That(first.SplitRetries, Is.EqualTo(60));
+        Assert.That(first.SplitRequired, Is.True, "a scheduled split is the scenario's claim unless it says otherwise");
 
         NemesisEvent second = spec.Nemesis.Events[1];
         Assert.That(second.SplitTable, Is.EqualTo("t2"));
@@ -75,6 +76,13 @@ public sealed class SplitFaultTests
                 - { at: 10s, fault: kill, target: camus1, duration: 5s, split_index: x }
             """))!;
         Assert.That(onKill.Message, Does.Contain("split_index"));
+
+        NemesisException notRequired = Assert.Throws<NemesisException>(() => ScenarioSpecReader.Read(Base + """
+            nemesis:
+              events:
+                - { at: 10s, fault: kill, target: camus1, duration: 5s, split_required: false }
+            """))!;
+        Assert.That(notRequired.Message, Does.Contain("split_required"));
 
         NemesisException zeroTimeout = Assert.Throws<NemesisException>(() => ScenarioSpecReader.Read(Base + """
             nemesis:
@@ -122,6 +130,33 @@ public sealed class SplitFaultTests
         Assert.That(splitAt, Is.GreaterThan(killAt), "the split starts after the kill");
         Assert.That(splitEnd, Is.LessThan(killEnd), "every ask of the split ends before the killed node returns");
         Assert.That(spec.Checks.RequireSplit, Is.True);
+    }
+
+    /// <summary>The automatic splits of this scenario are a matter of chance (none on 2026-12-24), so two faults ask
+    /// for more: of the table the history describes, one after the other, inside the workload. A writer can refuse
+    /// either one for its whole bound, so <c>require_split</c> grades the run and not the single split.</summary>
+    [Test]
+    public void AppendSplitScenario_ForcesSplitsOfTheAppendTable()
+    {
+        string file = Path.Combine(FindScenariosDirectory(), "append-split.yml");
+        ScenarioSpec spec = ScenarioSpecReader.Read(File.ReadAllText(file));
+
+        List<NemesisEvent> splits = spec.Nemesis!.Events.Where(e => e.Fault == "split").ToList();
+        TimeSpan workloadEnd = DurationParser.Parse(spec.Workload.Warmup) + DurationParser.Parse(spec.Workload.Duration);
+
+        Assert.That(splits.Select(e => e.SplitIndex), Is.EqualTo(new[] { null, "primary" }), "the rows, then the primary index");
+        foreach (NemesisEvent split in splits)
+        {
+            Assert.That(spec.Workload.OperationTables(), Does.Contain(split.SplitTable));
+            Assert.That(End(split), Is.LessThan(workloadEnd));
+            Assert.That(split.SplitRequired, Is.False);
+        }
+
+        Assert.That(End(splits[0]), Is.LessThanOrEqualTo(DurationParser.Parse(splits[1].At)), "the asks do not compete");
+        Assert.That(spec.Checks.RequireSplit, Is.True);
+
+        static TimeSpan End(NemesisEvent split) =>
+            DurationParser.Parse(split.At) + TimeSpan.FromSeconds(split.SplitTimeoutSeconds);
     }
 
     // ---- The order of the asks, against a script of answers ----
@@ -234,6 +269,23 @@ public sealed class SplitFaultTests
         Assert.That(asked, Is.EqualTo(new[] { "camus2", "camus2" }));
         Assert.That(pauses, Is.EqualTo(1));
         Assert.That(outcome.Ok, Is.True);
+    }
+
+    /// <summary>Kahuna answers these two as determinate, the map did not change, and asks for a retry. The fault
+    /// took "determinate" for "final" and gave up a 60 s budget after 17.6 s (append-split, 2026-12-24).</summary>
+    [TestCase("UnsettledMovingIntents")]
+    [TestCase("ProbeIndeterminate")]
+    public async Task ADeterminateRefusalThatAsksForARetry_IsAskedAgain(string status)
+    {
+        ClusterPlan plan = ThreeNodes();
+
+        var run = await RunAsync(plan, "camus1", retries: 5,
+            _ => new SplitRangeResult { Status = status, Determinate = true, KeySpace = "1:1|r", DescriptorsBefore = 1 },
+            _ => Committed());
+
+        Assert.That(run.Asked, Is.EqualTo(new[] { "camus1", "camus1" }));
+        Assert.That(run.Outcome.Ok, Is.True);
+        Assert.That(run.Outcome.Required, Is.True);
     }
 
     [Test]

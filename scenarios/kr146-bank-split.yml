@@ -13,7 +13,7 @@
 # can add splits on top. The scan probe counts rows on every gateway during the run, which is the check a
 # lost row in a split copy would fail first.
 #
-# checks.require_split fails the run as VACUOUS when no partition appeared in the placement samples. If
+# checks.require_split fails the run as VACUOUS when no range of the bank table split during the run. If
 # this arm comes back VACUOUS, the cascade finished during seeding: lower the threshold or raise the rows.
 name: kr146-bank-split
 cluster:

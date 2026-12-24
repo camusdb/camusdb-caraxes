@@ -67,7 +67,7 @@ public static class ScenarioSpecReader
         "require_no_divergent_apply", "require_no_stale_base_commit", "grade_recovery",
         "min_recovered_throughput_fraction", "min_throughput_under_fault_fraction",
         "require_client_headroom", "require_cluster_facts", "require_quiet_host", "require_spread_leadership",
-        "require_split", "require_replica_move", "min_committed_txns",
+        "require_split", "split_tables", "require_replica_move", "min_committed_txns",
     };
 
     private static readonly HashSet<string> AllowedNemesisKeys = new(StringComparer.OrdinalIgnoreCase)

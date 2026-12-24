@@ -376,6 +376,10 @@ public sealed class ScenarioRunner
     /// a node that died while its container stayed <c>Up</c>.
     /// </summary>
     private IReadOnlyList<PlacementSample> placementSamples = [];
+
+    /// <summary>The ranges of the tables that <c>checks.require_split</c> watches; empty when it is off.</summary>
+    private IReadOnlyList<RangeSample> rangeSamples = [];
+
     private IReadOnlyList<HostIoSample> hostIoSamples = [];
 
     /// <summary>Whether leadership was spread across the nodes when the measured window opened. Set
@@ -398,6 +402,12 @@ public sealed class ScenarioRunner
         // deliberately paid for outside its numbers.
         PlacementPoller placementPoller = new(plan);
 
+        // Only for a scenario that requires a split: the sampling runs SQL on every node, which a scenario
+        // that does not grade the answer must not pay for.
+        RangePoller? rangePoller = scenario.Checks.RequireSplit
+            ? new RangePoller(plan, scenario.Workload.Database, SplitTables())
+            : null;
+
         // The host's disk, sampled alongside the nodes: the one series that can say whether a
         // mid-run change in Raft write cost came from the device the whole cluster shares.
         HostIoMonitor hostIo = new(runDir);
@@ -412,6 +422,7 @@ public sealed class ScenarioRunner
             : null;
         Task monitorTask = monitor.RunAsync(sideStop.Token);
         Task placementTask = placementPoller.RunAsync(sideStop.Token);
+        Task? rangeTask = rangePoller?.RunAsync(sideStop.Token);
         Task hostIoTask = hostIo.RunAsync(sideStop.Token);
         nemesisContext = new NemesisContext(
             probes, orchestrator, TimeSpan.FromSeconds(scenario.BackupVerify?.RestoreTimeoutSeconds ?? 3600), scenario.Workload.Database);
@@ -503,6 +514,16 @@ public sealed class ScenarioRunner
 
             try
             {
+                if (rangeTask is not null)
+                    await rangeTask.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                notes.Add($"range watch reported: {e.Message}");
+            }
+
+            try
+            {
                 await hostIoTask.ConfigureAwait(false);
             }
             catch (Exception e)
@@ -529,6 +550,7 @@ public sealed class ScenarioRunner
             : $"host I/O sampled on {hostIo.Device}: {hostIo.Samples.Count} sample(s) in host-io.csv");
 
         placementSamples = placementPoller.Samples;
+        rangeSamples = rangePoller?.Samples ?? [];
         hostIoSamples = hostIo.Samples;
 
         if (scenario.Nemesis is not null)
@@ -574,6 +596,10 @@ public sealed class ScenarioRunner
     /// whole invocation, not the measured window: the question is whether the path ran, and a split in
     /// the warm-up still ran under the workload. Too few samples to compare fails a required check too,
     /// because "not watched" must never read as "watched and present".</para>
+    ///
+    /// <para>The two checks read different samples. A replica move shows in the partition placement. A split is
+    /// read from the ranges of the tables the scenario is about (<see cref="RangeWatch"/>), because a new
+    /// partition does not say which table split.</para>
     /// </summary>
     private void GradeTopologyEvidence(List<string> notes, ref bool passed)
     {
@@ -587,12 +613,22 @@ public sealed class ScenarioRunner
 
         notes.Add(evidence.Format());
 
-        if (requireSplit && evidence.PartitionsAppeared.Count == 0)
+        if (requireSplit)
         {
-            passed = false;
-            notes.Add(
-                "  CHECK FAILED: VACUOUS — checks.require_split is on and no split was observed while the workload ran. " +
-                "This run did not exercise splits; check the split thresholds and SHOW ENGINE STATS kahuna.range.splits.");
+            SplitEvidence splits = RangeWatch.Evidence(rangeSamples, SplitTables());
+            notes.Add(splits.Format());
+
+            if (!splits.Found)
+            {
+                passed = false;
+                string others = evidence.PartitionsAppeared.Count == 0
+                    ? ""
+                    : "The partition(s) that appeared belong to another table or to a split attempt that did not commit. ";
+                notes.Add(
+                    $"  CHECK FAILED: VACUOUS — checks.require_split is on and no split of {string.Join(", ", SplitTables())} was observed while the workload ran. " +
+                    $"{others}This run did not exercise splits; check the split thresholds, 'RangeSplitTrigger: SplitAsync failed' in the node logs, " +
+                    "and SHOW ENGINE STATS kahuna.range.splits.");
+            }
         }
 
         if (requireMove && evidence.Moves.Count == 0)
@@ -603,6 +639,10 @@ public sealed class ScenarioRunner
                 "This run did not exercise replica moves; it needs more nodes than the replication factor and a fault that makes the planner move.");
         }
     }
+
+    /// <summary>The tables whose splits satisfy <c>checks.require_split</c>.</summary>
+    private IReadOnlyList<string> SplitTables() =>
+        scenario.Checks.SplitTables.Count > 0 ? scenario.Checks.SplitTables : scenario.Workload.OperationTables();
 
     /// <summary>
     /// Fails a run that started with leadership concentrated on one node, when the scenario asked for
@@ -965,7 +1005,9 @@ public sealed class ScenarioRunner
     /// <summary>
     /// Fails a run in which a scheduled <c>split</c> did not commit a cutover. The fault exists to place a
     /// range move at a chosen moment; a run whose move never happened did not test what the scenario claims,
-    /// whatever the ledger says, so it is graded like a verification step.
+    /// whatever the ledger says, so it is graded like a verification step. A split with
+    /// <c>split_required: false</c> is reported and not graded; <c>checks.require_split</c> is the check of a
+    /// scenario that needs some split of its table and not that one.
     /// </summary>
     private void GradeSplits(List<string> notes, ref bool passed)
     {
@@ -973,6 +1015,7 @@ public sealed class ScenarioRunner
         if (scheduled == 0)
             return;
 
+        int required = scenario.Nemesis!.Events.Count(e => e.Fault == "split" && e.SplitRequired);
         IReadOnlyList<SplitOutcome> outcomes = nemesisContext?.SplitOutcomes ?? [];
         notes.Add($"split: {scheduled} scheduled, {outcomes.Count} attempted, {outcomes.Count(o => o.Ok)} committed");
         foreach (SplitOutcome o in outcomes)
@@ -983,13 +1026,20 @@ public sealed class ScenarioRunner
                 continue;
             }
 
+            if (!o.Required)
+            {
+                notes.Add($"  not graded (split_required: false): {o.Describe()}");
+                continue;
+            }
+
             notes.Add($"  CHECK FAILED: {o.Describe()}");
             passed = false;
         }
 
-        if (outcomes.Count < scheduled)
+        int requiredRan = outcomes.Count(o => o.Required);
+        if (requiredRan < required)
         {
-            notes.Add($"  CHECK FAILED: split: {scheduled - outcomes.Count} of {scheduled} split(s) never ran (see timeline.jsonl: a target that did not resolve, or a run that ended first)");
+            notes.Add($"  CHECK FAILED: split: {required - requiredRan} of {required} required split(s) never ran (see timeline.jsonl: a target that did not resolve, or a run that ended first)");
             passed = false;
         }
     }

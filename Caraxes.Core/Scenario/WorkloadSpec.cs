@@ -169,6 +169,24 @@ public sealed class WorkloadSpec
     /// <summary>True for the shapes that write an Elle history and get an Elle verdict.</summary>
     public bool IsElleKind => Kind is "append" or "rw" or "predicate";
 
+    /// <summary>
+    /// The tables the measured operations of this kind write (read, for <c>tpch</c>), as CamusDB.Workload names
+    /// them. The seeded accounts tables are listed only for the kinds that use them: the Elle kinds and
+    /// <c>tokens</c> work on a table of their own and never touch the seeded rows, so a split of the accounts
+    /// table says nothing about them.
+    /// </summary>
+    public IReadOnlyList<string> OperationTables() => Kind switch
+    {
+        "append" => ["elle_append"],
+        "rw" => [RwKeyType switch { "string" => "elle_rw_str", "numeric" => "elle_rw_num", _ => "elle_rw_i64" }],
+        "predicate" => ["elle_pred"],
+        "tokens" => ["workload_tokens"],
+        "tpch" => ["region", "nation", "supplier", "part", "partsupp", "customer", "orders", "lineitem"],
+        "tpcc" => ["item", "warehouse", "district", "stock", "customer", "history", "orders", "order_line", "new_order"],
+        _ when Tables > 1 => Enumerable.Range(0, Tables).Select(i => $"workload_accounts_{i:D2}").ToList(),
+        _ => ["workload_accounts"],
+    };
+
     /// <summary>Database the workload seeds and drives; <c>init</c> creates it if absent.</summary>
     public string Database { get; set; } = "caraxes";
 
